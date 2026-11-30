@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+
+from . import research as R
 from dataclasses import dataclass, field
 from itertools import product
 
@@ -64,10 +66,12 @@ HIT_COST = 4
 class Game:
     """Static game state: players, teams, gameweeks and fixtures."""
 
-    def __init__(self, bootstrap: dict, fixtures: list, model: str = "blend") -> None:
+    def __init__(self, bootstrap: dict, fixtures: list, model: str = "blend",
+                 recent: dict[int, dict] | None = None) -> None:
         if model not in MODELS:
             raise ValueError(f"model must be one of {MODELS}")
         self.model = model
+        self.recent = recent or {}
         self.players = {p["id"]: p for p in bootstrap["elements"]}
         api_scoring = (bootstrap.get("game_config") or {}).get("scoring") or {}
         self.scoring = {k: api_scoring.get(k, v) for k, v in DEFAULT_SCORING.items()}
@@ -102,13 +106,35 @@ class Game:
                 if vals and mins:
                     self.priors[(etype, key)] = sum(v * m for v, m in vals) / sum(m for _, m in vals)
 
+        self.strength = R.TeamStrength(self.players, self.teams, self.finished_gws)
+
     def shrunk(self, p: dict, key: str) -> float:
+        """Per-90 stat: season blended with recent form, shrunk towards the position average."""
         value = float(p.get(key) or 0)
+        if key in R.RECENT_KEYS:
+            recent = R.recent_per90(self.recent.get(p["id"]), R.RECENT_KEYS[key])
+            if recent is not None:
+                value = (1 - R.RECENT_WEIGHT) * value + R.RECENT_WEIGHT * recent
         prior = self.priors.get((p["element_type"], key))
         if prior is None:
             return value
         mins = p.get("minutes") or 0
         return (value * mins + prior * PRIOR_MINUTES) / (mins + PRIOR_MINUTES)
+
+    def attack_mult(self, fx: dict) -> float:
+        """Scoring multiplier against this opponent: data-driven strength blended with FDR."""
+        fdr = DIFFICULTY_FACTOR.get(fx["fdr"], 1.0)
+        data = self.strength.attack_factor(fx["opp"], fx["home"]) if self.strength.available else None
+        return fdr if data is None else R.DATA_WEIGHT * data + (1 - R.DATA_WEIGHT) * fdr
+
+    def defence_mult(self, fx: dict) -> float:
+        """Goals-conceded multiplier against this opponent (higher = more goals expected)."""
+        fdr = DEFENCE_FACTOR.get(fx["fdr"], 1.0)
+        data = self.strength.defence_factor(fx["opp"], fx["home"]) if self.strength.available else None
+        return fdr if data is None else R.DATA_WEIGHT * data + (1 - R.DATA_WEIGHT) * fdr
+
+    def team_played(self, team_id: int) -> int:
+        return self.teams.get(team_id, {}).get("played") or self.finished_gws
 
     def fixtures_for(self, team_id: int, gw: int) -> list[dict]:
         return self._fixtures.get((team_id, gw), [])
@@ -168,8 +194,14 @@ def reliability(p: dict, game: Game) -> float:
     """Share of finished gameweeks the player started (falls back to minutes)."""
     played = max(game.finished_gws, 1)
     if p.get("starts") is not None:
-        return min(1.0, p["starts"] / played)
-    return min(1.0, p.get("minutes", 0) / (60 * played))
+        season = min(1.0, p["starts"] / played)
+    else:
+        season = min(1.0, p.get("minutes", 0) / (60 * played))
+    recent = game.recent.get(p["id"])
+    if recent and recent.get("gws") and recent.get("has_starts"):
+        # Recent starts matter as much as the season: catches rotation and players who've lost/won a place.
+        return 0.5 * season + 0.5 * min(1.0, recent.get("starts", 0) / recent["gws"])
+    return season
 
 
 def base_rate(p: dict, game: Game) -> float:
@@ -199,7 +231,11 @@ def _poisson_floor_half(lam: float) -> float:
     return total
 
 
-def xg_points(p: dict, game: Game, fdr: int) -> float | None:
+def _fx(fixture) -> dict:
+    return fixture if isinstance(fixture, dict) else {"fdr": fixture, "opp": None, "home": True}
+
+
+def xg_points(p: dict, game: Game, fixture) -> float | None:
     """Expected FPL points for 90 minutes against an opponent of difficulty `fdr`,
     built from underlying stats: xG, xA, expected goals conceded, saves and
     defensive contributions, scored with the game's own scoring rules.
@@ -211,8 +247,11 @@ def xg_points(p: dict, game: Game, fdr: int) -> float | None:
         return None
     pos = POSITIONS[p["element_type"]]
     s = game.scoring
-    att = DIFFICULTY_FACTOR.get(fdr, 1.0)
-    dfn = DEFENCE_FACTOR.get(fdr, 1.0)
+    fx = _fx(fixture)
+    if fx["opp"] is None:
+        att, dfn = DIFFICULTY_FACTOR.get(fx["fdr"], 1.0), DEFENCE_FACTOR.get(fx["fdr"], 1.0)
+    else:
+        att, dfn = game.attack_mult(fx), game.defence_mult(fx)
 
     # Per-90 rates only apply for the minutes actually played: attackers are often
     # subbed off around the hour mark, so scale by minutes per start.
@@ -238,11 +277,13 @@ def xg_points(p: dict, game: Game, fdr: int) -> float | None:
     return pts
 
 
-def fixture_points(p: dict, game: Game, fdr: int) -> float:
-    form_pts = base_rate(p, game) * DIFFICULTY_FACTOR.get(fdr, 1.0)
+def fixture_points(p: dict, game: Game, fixture) -> float:
+    fx = _fx(fixture)
+    att = DIFFICULTY_FACTOR.get(fx["fdr"], 1.0) if fx["opp"] is None else game.attack_mult(fx)
+    form_pts = base_rate(p, game) * att
     if game.model == "form":
         return form_pts
-    xg = xg_points(p, game, fdr)
+    xg = xg_points(p, game, fx)
     if xg is None:
         return form_pts
     # A non-starter earns roughly 1 point when he comes off the bench, 0 when he doesn't.
@@ -315,10 +356,15 @@ def project(p: dict, game: Game, gws: list[int]) -> list[float]:
     """
     avail = availability(p)
     keep = recovery_rate(p)
+    missing = R.unavailable_gws(p)
+    ban = R.ban_risk(p, game.team_played(p["team"]), len(gws))
     out = []
     for i, gw in enumerate(gws):
-        a = 1 - (1 - avail) * (keep**i)
-        pts = sum(fixture_points(p, game, f["fdr"]) for f in game.fixtures_for(p["team"], gw))
+        a = (1 - (1 - avail) * (keep**i)) * (1 - ban[i])
+        fixtures = game.fixtures_for(p["team"], gw)
+        pts = sum(fixture_points(p, game, f) for f in fixtures)
+        if gw in missing:  # known absence (e.g. can't face parent club): lose one match
+            pts = pts - pts / len(fixtures) if fixtures else 0.0
         out.append(round(pts * a, 2))
     return out
 
@@ -344,6 +390,8 @@ class PlayerRow:
     vice: bool
     flags: list[str] = field(default_factory=list)
     news: str = ""
+    set_pieces: list[str] = field(default_factory=list)
+    price_note: str = ""                 # FPL's overnight price-change projection
 
 
 def squad_health(game: Game, picks: list[dict], gws: list[int]) -> list[PlayerRow]:
@@ -366,6 +414,14 @@ def squad_health(game: Game, picks: list[dict], gws: list[int]) -> list[PlayerRo
             flags.append("tough fixtures")
         if float(p.get("form") or 0) < 2 and avail > 0 and game.finished_gws >= 4:
             flags.append("poor form")
+        ban = R.ban_risk(p, game.team_played(p["team"]), len(gws) + 1)
+        if any(ban):
+            flags.append("4 yellows: ban risk")
+        for gw, why in R.unavailable_gws(p).items():
+            if gw in gws:
+                flags.append(f"misses GW{gw}")
+        if R.price_trend(p) <= -R.PRICE_LIKELY:
+            flags.append("price falling")
         rows.append(
             PlayerRow(
                 id=p["id"],
@@ -384,6 +440,8 @@ def squad_health(game: Game, picks: list[dict], gws: list[int]) -> list[PlayerRo
                 vice=bool(pick.get("is_vice_captain")),
                 flags=flags,
                 news=p.get("news") or "",
+                set_pieces=R.set_pieces(p),
+                price_note=R.price_note(p),
             )
         )
     return rows

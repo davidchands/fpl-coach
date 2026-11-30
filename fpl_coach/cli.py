@@ -28,6 +28,9 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--bank", type=float, help="Money in the bank in £m (read from FPL if omitted)")
     a.add_argument("--model", choices=["blend", "xg", "form"], default="blend",
                    help="Projection model: underlying stats + form (blend, default), xg only, or form only")
+    a.add_argument("--target", type=float, metavar="POINTS",
+                   help="Points target per gameweek, e.g. 70: shows your chance of reaching it and "
+                        "picks the captain and plan that give the best chance")
     a.add_argument("--max-hits", type=int, default=1,
                    help="Most -4 hits the plan may take (default 1, 0 = never take a hit)")
     a.add_argument("--no-review", action="store_true", help="Skip the season review (fewer API calls)")
@@ -54,6 +57,7 @@ def main(argv: list[str] | None = None, client: FPLClient | None = None) -> int:
             review=not args.no_review,
             model=args.model,
             max_hits=max(0, args.max_hits),
+            target=args.target,
         )
     except FPLError as e:
         print(f"error: {e}", file=sys.stderr)

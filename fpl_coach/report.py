@@ -62,16 +62,18 @@ def render(report: dict, color: bool = False) -> str:
     weeks = max(len(gws), 1)
     for p in report["squad"]:
         role = s(" (C)", "bmagenta", "bold") if p["captain"] else s(" (V)", "magenta") if p["vice"] else ""
-        name = p["name"] + role + ("" if p["starting"] else s(" [bench]", "dim"))
+        pens = s(" P", "bcyan", "bold") if any("penalty taker" in r and "first" in r for r in p.get("set_pieces", [])) else ""
+        name = p["name"] + role + pens + ("" if p["starting"] else s(" [bench]", "dim"))
         rows.append([
             s(p["position"], "dim"), name, p["team"], s(f"{p['price']:.1f}", "dim"),
-            s.form(p["form"]), s.per_gw(p["projected"], weeks), s.fixtures(p["fixtures"]),
-            ", ".join(s.flag(f) for f in p["flags"]),
+            s.form(p["form"]), s.per_gw(p["projected"], weeks),
+            s.fixtures(p["fixtures"]), ", ".join(s.flag(f) for f in p["flags"]),
         ])
     out.append(table(["Pos", "Player", "Club", "£m", "Form", "xPts", "Fixtures (difficulty)", "Flags"],
                      rows, "llrrrrll", s))
     out.append(s("Fixtures: CAPS = home, lower case = away; ", "dim") + s("easy", "bgreen") + s(" · ", "dim")
-               + "average" + s(" · ", "dim") + s("hard", "bred") + s(". xPts = projected points over the horizon.", "dim"))
+               + "average" + s(" · ", "dim") + s("hard", "bred") + s(". xPts = projected points over the horizon;", "dim"))
+    out.append(s("P", "bcyan", "bold") + s(" = first-choice penalty taker.", "dim"))
     news = [bullet(f"{s(p['name'], 'bold')}: {s(p['news'], 'byellow')}", "!", "byellow")
             for p in report["squad"] if p["news"]]
     if news:
@@ -131,12 +133,36 @@ def render(report: dict, color: bool = False) -> str:
         out.append(f"{s('Expected GW' + str(pl['gw']) + ' points:', 'bold')} {s(exp, 'bgreen', 'bold')} "
                    f"({s.signed(delta)} vs your best XI without transfers, after hits).")
 
-        if pl.get("impact") and pl["transfers"]:
+        tgt = pl.get("target")
+        ol = pl.get("target_outlook") or {}
+        if tgt and ol:
+            ch = ol["chance"] * 100
+            colour = "bgreen" if ch >= 40 else "byellow" if ch >= 20 else "bred"
+            out.append(f"{s(f'Target {tgt:.0f} pts:', 'bold')} {s(f'{ch:.0f}% chance', colour, 'bold')} this gameweek. "
+                       f"Likely range {ol['p10']:.0f}–{ol['p90']:.0f} pts (median {ol['median']:.0f}).")
+            ce = report.get("ceiling") or {}
+            if ce:
+                out.append("   Your team projects " + s(f"{ce['current_avg']:.1f}", "bold") + " a week. The best possible squad "
+                           "for your budget projects " + s(f"{ce['best_avg']:.1f}", "bold")
+                           + f" ({ce['best_chance_next'] * 100:.0f}% chance of {tgt:.0f}+ next week).")
+                if ce["best_avg"] < tgt:
+                    out.append(s(f"   So no squad averages {tgt:.0f}: every team has blank weeks. The realistic goal is more "
+                                 f"{tgt:.0f}+ weeks, which this plan maximises.", "byellow"))
+            out.append(s(f"   For context: the average manager scores ~50 a week and top-10k managers ~60.", "dim"))
+
+        if pl.get("impact") and (pl["transfers"] or tgt):
             out.append("")
             out.append(s("How the plan changes each upcoming gameweek (best XI + captain):", "bold"))
-            rows = [[s(f"GW{r['gw']}", "dim"), f"{r['before']:.1f}", f"{r['after']:.1f}",
-                     s.signed(r["after"] - r["before"])] for r in pl["impact"]]
-            out.append(table(["GW", "Now", "With plan", "Change"], rows, "lrrr", s))
+            has_chance = tgt and "chance_after" in pl["impact"][0]
+            rows = []
+            for r in pl["impact"]:
+                row = [s(f"GW{r['gw']}", "dim"), f"{r['before']:.1f}", f"{r['after']:.1f}", s.signed(r["after"] - r["before"])]
+                if has_chance:
+                    row += [f"{r['chance_before'] * 100:.0f}%", s.signed((r["chance_after"]) * 100, "{:.0f}%", 0.5)
+                            if r["chance_after"] >= r["chance_before"] else s(f"{r['chance_after'] * 100:.0f}%", "bred")]
+                rows.append(row)
+            cols = ["GW", "Now", "With plan", "Change"] + ([f"{tgt:.0f}+ now", f"{tgt:.0f}+ with plan"] if has_chance else [])
+            out.append(table(cols, rows, "lrrr" + ("rr" if has_chance else ""), s))
         for r in pl["reasoning"]:
             out.append(bullet(r))
 

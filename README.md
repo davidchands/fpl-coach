@@ -46,14 +46,24 @@ It's built for **consistent points, not one lucky week**:
 - Decisions use **confidence-adjusted** projections. Proven starters whose points are backed by underlying stats beat hot streaks and players with few minutes, and the same goes for picking the captain.
 - It searches every single transfer *and every pair* (so it finds "sell an injured £7.6m striker for a £5.7m one and use the money to upgrade a defender"), takes a **-4 only when the gain clearly beats it**, and saves your free transfer when nothing is worth making.
 
-<img src="docs/images/colour-plan.png" alt="Gameweek plan with explained transfers, week-by-week gains, starting XI, captain and per-gameweek impact" width="100%">
+<img src="docs/images/v5-plan.png" alt="Gameweek plan with explained transfers, week-by-week gains, starting XI, captain and per-gameweek impact" width="100%">
+
+### Points-target mode: `--target 70`
+Want 70+ points a week? `fpl-coach analyze <id> --target 70` **plays every upcoming gameweek out 3,000 times** and tells you:
+- your **chance of reaching the target** this week, and the likely range (for example, "34% chance, likely 47–84, median 64");
+- the chance **week by week, now vs with the plan**;
+- the **ceiling**: what the best possible squad for your budget would average. That shows whether a target is realistic. Every team has blank weeks, so even a perfect squad rarely *averages* 70. The realistic goal is more 70+ weeks, and that's what the plan maximises.
+
+In target mode, the captain is the player who gives your team the best chance of reaching the target (often a higher-ceiling pick). The plan also uses that chance to break ties between plans with similar expected points.
+
+The simulator treats clean sheets as a team event, so a defence keeps or concedes together. It also models players starting, being benched or coming off the bench, and bookings. Each player's simulated average is matched to his projection.
 
 ### 2. Squad health check
 Every player in your 15 rated: form, the next five fixtures with difficulty, projected points, and a warning for anything that should worry you (injuries, players who rarely start, poor form, tough runs, blank gameweeks).
 
 The terminal output is **colour-coded** so it's quick to read. Fixtures are coloured like on the FPL website (**green** = easy, white = average, **red** = hard), along with gains and losses, form, injuries and your captain. Colour switches off automatically when you save the output to a file. Use `--no-color` to turn it off, or set `NO_COLOR=1`.
 
-<img src="docs/images/colour-squad.png" alt="Squad health table with projected points, fixtures and warning flags" width="100%">
+<img src="docs/images/v5-squad.png" alt="Squad health table with projected points, fixtures and warning flags" width="100%">
 
 ### 3. Chip plan (and season review)
 Tells you **when to play each chip**, worked out in expected points instead of guesswork. For every gameweek a chip could still be played in, it calculates:
@@ -67,7 +77,7 @@ Tells you **when to play each chip**, worked out in expected points instead of g
 
 It then picks the best week for each chip, one chip per week, before each chip expires. It tells you whether to play one **this week**, and shows the full week-by-week table so you can see why. Below that is an honest look back at your season: points lost to hits, points left on your bench, and your costliest captain calls.
 
-<img src="docs/images/colour-chips.png" alt="Chip plan with recommended weeks, week-by-week chip values and season review" width="100%">
+<img src="docs/images/v5-chips.png" alt="Chip plan with recommended weeks, week-by-week chip values and season review" width="100%">
 
 <details>
 <summary><b>The research behind the chip planner</b></summary>
@@ -121,6 +131,7 @@ That's it. The first run takes a few seconds while it downloads your season. Aft
 | `--horizon 6` | How many gameweeks to look ahead (default **5**) |
 | `--free-transfers 2` | Your free transfers. Estimated from your history if you leave it out |
 | `--bank 1.5` | Money in the bank in £m. Read from FPL if you leave it out |
+| `--target 70` | Points target per gameweek: shows your chance of reaching it, the realistic ceiling for your budget, and picks the captain and plan that give the best chance |
 | `--max-hits 0` | Most -4 hits the plan may take (default **1**; `0` = never take a hit) |
 | `--model xg` | Projection model: `blend` (default), `xg` or `form`. See [How it works](#how-it-works) |
 | `--no-review` | Skip the season review (much faster, fewer requests) |
@@ -134,6 +145,7 @@ Examples:
 fpl-coach analyze 1234567 --horizon 8          # plan further ahead
 fpl-coach analyze 1234567 --free-transfers 3   # you know better than the estimate
 fpl-coach analyze 1234567 --max-hits 0         # a plan that never costs you points
+fpl-coach analyze 1234567 --target 70          # chase 70+ point weeks
 fpl-coach analyze 1234567 --json > report.json # save the full report
 ```
 
@@ -152,7 +164,23 @@ Every upcoming fixture is scored by two models, blended **60% / 40%**:
 1. **Underlying stats.** What a player *should* score based on his expected goals (xG), expected assists (xA), his team's chance of a clean sheet, saves and defensive contributions, scored with FPL's own scoring rules. This sees through luck: a striker with lots of chances but no goals is rated as dangerous, not out of form.
 2. **Recent output.** What he *has* been scoring: form and points per game.
 
-Both are adjusted for the opponent's difficulty and for how often the player actually starts. Double gameweeks count twice and blank gameweeks score zero. Injured players come back gradually: quickly for knocks and suspensions, slowly when FPL lists the return date as unknown, and never for players who have left the club.
+Both are adjusted for the opponent's real strength (home or away) and for how often the player actually starts. Double gameweeks count twice and blank gameweeks score zero. Injured players come back gradually: quickly for knocks and suspensions, slowly when FPL lists the return date as unknown, and never for players who have left the club.
+
+### The research behind every projection
+
+The tool uses every useful detail in the official FPL data, not just form:
+
+| Detail | How it's used |
+|---|---|
+| **Opponent strength from real data** | Each club's expected goals for and against per match, with home advantage. FPL's own strength ratings are blank this season and its 1–5 difficulty scale is coarse, so fixtures are rated on what teams actually create and concede (blended 65/35 with FPL's difficulty). |
+| **Recent form** | Minutes, starts, xG, xA, goals conceded and defensive actions over the **last 4 gameweeks**, blended with the season. This catches players who've lost or won their place. |
+| **Set pieces** | First-choice penalty takers (marked **P**), corner and free-kick takers. |
+| **Suspension risk** | Five Premier League yellow cards within a club's first 19 league games means a one-match ban, so players on 4 bookings have their projections reduced in the weeks a ban could land. |
+| **Known absences** | FPL's "scout risks", for example loan players who can't face their parent club in a specific gameweek. |
+| **Price changes** | FPL's overnight price-change projections: "buy before it rises" and "sell before it falls". Only strong signals count, because most players sit in the middle of the scale. |
+| **Injuries and minutes** | Chance of playing, injury news, and slower recovery when the return date is unknown. |
+
+One thing the tool deliberately **ignores**: FPL's own `ep_next` "expected points". This season it's identical to each player's form, so it adds no independent information.
 
 <details>
 <summary><b>Show the exact formula</b></summary>
@@ -241,7 +269,8 @@ FPL switches off its API while it updates between gameweeks. Try again in an hou
 - [x] Chip planner: expected-points value of every chip in every week, best week for each
 - [x] Explained transfers, confidence ratings, consistency-first planning, colour output
 - [x] Underlying-stats model (xG, xA, clean sheets, saves, defensive contributions)
-- [ ] Team attack/defence strength instead of FDR, minutes prediction, cards
+- [x] Research layer: opponent strength from data, recent form, set pieces, suspension risk, absences, price changes
+- [x] Points-target mode with simulation and budget ceiling
 - [ ] Show the full Wildcard / Free Hit squad, not just its value
 - [ ] Chip planning that combines chips (e.g. Wildcard → Bench Boost)
 - [ ] Mini-league comparison and effective ownership
@@ -271,6 +300,8 @@ The project is small on purpose:
 | `fpl_coach/analysis.py` | All the football logic, as pure functions: easy to test |
 | `fpl_coach/planner.py` | The gameweek planner: transfer search, lineup and captain |
 | `fpl_coach/chips.py` | The chip planner: chip values per week, squad builder, best timing |
+| `fpl_coach/research.py` | Every extra piece of evidence: team strength, recent form, set pieces, bans, prices |
+| `fpl_coach/target.py` | The points-target simulator and the budget ceiling |
 | `fpl_coach/coach.py` | Glues them together into one report |
 | `fpl_coach/report.py` · `style.py` · `cli.py` | Terminal output, colours and command-line options |
 | `tests/` | A fake season that never calls the real API |

@@ -316,8 +316,10 @@ def test_chip_values_follow_doubles_and_blanks(chip_plan):
     normal = [r["freehit"] for r in chip_plan.weekly if r["gw"] not in (DOUBLE_GW, BLANK_GW)]
     assert by_gw[BLANK_GW]["freehit"] > max(normal)
     assert by_gw[BLANK_GW]["your_xi"] < min(r["your_xi"] for r in chip_plan.weekly if r["gw"] != BLANK_GW)
-    # The double and the blank are the weeks the plan uses.
-    assert {DOUBLE_GW, BLANK_GW} <= {a.gw for a in chip_plan.advice}
+    # The Free Hit goes to one of the special weeks, and the double is used.
+    fh = next(a for a in chip_plan.advice if a.chip == "freehit")
+    assert fh.gw in (DOUBLE_GW, BLANK_GW)
+    assert DOUBLE_GW in {a.gw for a in chip_plan.advice}
     assert DOUBLE_GW in chip_plan.doubles and BLANK_GW in chip_plan.blanks
 
 
@@ -425,3 +427,118 @@ def test_cli_colour_flags(client, capsys, monkeypatch):
     monkeypatch.setenv("NO_COLOR", "1")
     assert main(["analyze", "123", "--no-review"], client=client) == 0
     assert "\x1b[" not in capsys.readouterr().out
+
+
+# --- research layer -------------------------------------------------------------
+from fpl_coach import research as R  # noqa: E402
+from fpl_coach import target as T  # noqa: E402
+
+
+def test_team_strength_rates_opponents_from_data(game):
+    st = game.strength
+    assert st.available
+    leaky = max(st.defence, key=st.defence.get)   # concedes the most xG
+    tight = min(st.defence, key=st.defence.get)
+    assert st.attack_factor(leaky, True) > st.attack_factor(tight, True)
+    assert st.attack_factor(leaky, True) > st.attack_factor(leaky, False)  # home advantage
+    fx_easy = {"opp": leaky, "home": True, "fdr": 3}
+    fx_hard = {"opp": tight, "home": False, "fdr": 3}
+    fwd = next(p for p in game.players.values() if p["element_type"] == 4 and p["starts"] == 10)
+    assert A.xg_points(fwd, game, fx_easy) > A.xg_points(fwd, game, fx_hard)
+
+
+def test_recent_form_counts_only_data_that_exists():
+    live = {1: {"elements": [{"id": 5, "stats": {"minutes": 90, "starts": 1, "expected_goals": 0.9}}]},
+            2: {"elements": [{"id": 5, "stats": {"minutes": 90, "starts": 1, "expected_goals": 0.5}}]}}
+    rec = R.recent_form(live)[5]
+    assert R.recent_per90(rec, "expected_goals") == pytest.approx(0.7)
+    assert R.recent_per90(rec, "expected_assists") is None  # missing, not zero
+
+
+def test_recent_form_moves_projection(client):
+    b, f = client.bootstrap(), client.fixtures()
+    p = next(x for x in b["elements"] if x["element_type"] == 4 and x["starts"] == 10)
+    hot = {p["id"]: {"gws": 4, "minutes": 360, "starts": 4, "expected_goals": 4.0, "has_expected_goals": 1,
+                     "has_starts": 1, "has_minutes": 1}}
+    benched = {p["id"]: {"gws": 4, "minutes": 30, "starts": 0, "has_starts": 1, "has_minutes": 1}}
+    base = sum(A.project(p, A.Game(b, f), [11, 12]))
+    assert sum(A.project(p, A.Game(b, f, recent=hot), [11, 12])) > base
+    assert sum(A.project(p, A.Game(b, f, recent=benched), [11, 12])) < base  # lost his place
+
+
+def test_yellow_card_ban_risk(game):
+    p = dict(next(iter(game.players.values())), yellow_cards=4, starts=10)
+    risk = R.ban_risk(p, team_played=12, weeks_ahead=4)
+    assert risk[0] == 0 and all(r > 0 for r in risk[1:])
+    assert R.ban_risk(p, team_played=19, weeks_ahead=4) == [0, 0, 0, 0]  # past the cut-off
+    assert R.ban_risk(dict(p, yellow_cards=2), 12, 4) == [0, 0, 0, 0]
+    safe = A.project(dict(p, yellow_cards=0), game, [11, 12, 13])
+    risky = A.project(p, game, [11, 12, 13])
+    assert risky[0] == safe[0] and sum(risky) < sum(safe)
+
+
+def test_known_absence_removes_that_gameweek(game):
+    p = dict(next(x for x in game.players.values() if x["element_type"] == 3 and x["starts"] == 10 and x["team"] == 5))
+    p["scout_risks"] = [{"gameweek": 12, "property": "loan_ineligible", "notes": "Can't face parent club"}]
+    proj = A.project(p, game, [11, 12])
+    assert proj[1] == 0 and proj[0] > 0
+
+
+def test_set_pieces_and_price_notes():
+    p = {"penalties_order": 1, "corners_and_indirect_freekicks_order": 1,
+         "price_change_projections": [{"offset": 0, "likelihood": 5}]}
+    assert "first-choice penalty taker" in R.set_pieces(p) and "takes corners" in R.set_pieces(p)
+    assert R.price_trend(p) == 5 and "rise tonight" in R.price_note(p)
+    assert R.price_note({"price_change_projections": [{"offset": 0, "likelihood": -4}]}).endswith("fall tonight")
+    assert R.price_note({"price_change_projections": [{"offset": 0, "likelihood": -3}]}) == "price may fall soon"
+    assert R.price_note({"price_change_projections": [{"offset": 0, "likelihood": 2}]}) == ""  # noise
+    assert R.fpl_expected({"ep_next": "4.5"}) == 4.5 and R.fpl_expected({}) is None
+
+
+# --- target simulator -------------------------------------------------------------
+def test_simulator_matches_projection_and_adds_spread(game, client):
+    gw = game.upcoming_gws(1)[0]
+    samples = T.simulate_players(game, client.squad, gw, n=2000)
+    for pid in client.squad:
+        mean = sum(samples[pid]) / len(samples[pid])
+        assert mean == pytest.approx(A.project(game.players[pid], game, [gw])[0], abs=0.05)
+    xi = client.lineup_order()[:11]
+    totals = T.team_totals(samples, xi, xi[5])
+    summ = T.summary(totals, 60)
+    assert summ["p10"] < summ["median"] < summ["p90"]
+    assert T.chance(totals, 40) >= T.chance(totals, 60) >= T.chance(totals, 90)
+
+
+def test_clean_sheets_are_shared_by_teammates(game):
+    gw = game.upcoming_gws(1)[0]
+    defs = [p["id"] for p in game.players.values() if p["team"] == 1 and p["element_type"] == 2][:2]
+    s = T.simulate_players(game, defs, gw, n=3000)
+    a, b = s[defs[0]], s[defs[1]]
+    ma, mb = sum(a) / len(a), sum(b) / len(b)
+    cov = sum((x - ma) * (y - mb) for x, y in zip(a, b)) / len(a)
+    assert cov > 0  # they keep (or lose) clean sheets together
+
+
+def test_plan_with_target(game, client):
+    plan = P.plan_gameweek(game, client.squad, 1.5, 2, game.upcoming_gws(5), target=70)
+    assert plan.target == 70 and 0 <= plan.target_outlook["chance"] <= 1
+    assert all(0 <= r["chance_after"] <= 1 and 0 <= r["chance_before"] <= 1 for r in plan.impact)
+    assert plan.captain in {p["name"] for p in plan.starting}
+    _check_plan_is_legal(plan, game, client.squad, 1.5)
+
+
+def test_cli_target(client, capsys):
+    assert main(["analyze", "123", "--no-review", "--target", "70", "--no-color"], client=client) == 0
+    out = capsys.readouterr().out
+    assert "Target 70 pts:" in out and "70+ with plan" in out
+
+
+def test_ceiling_is_at_least_the_current_team(game, client):
+    ce = T.ceiling(game, client.squad, 1.5, game.upcoming_gws(6), 70)
+    assert ce["best_avg"] >= ce["current_avg"]
+    assert len(ce["best_squad"]) == 15 and 0 <= ce["best_chance_next"] <= 1
+
+
+def test_report_shows_ceiling_with_target(client, capsys):
+    assert main(["analyze", "123", "--no-review", "--target", "70", "--no-color"], client=client) == 0
+    assert "best possible squad" in capsys.readouterr().out

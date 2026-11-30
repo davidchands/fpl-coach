@@ -24,6 +24,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from itertools import combinations
 
+from . import research as R
 from .analysis import (
     DC_THRESHOLD,
     HIT_COST,
@@ -50,6 +51,8 @@ ROLL_VALUE = 1.5        # value of saving a free transfer for next week
 CANDIDATES_PER_POS = 25
 PAIR_SHORTLIST = 10
 MAX_FREE_TRANSFERS = 5
+TARGET_WEIGHT = 10.0    # in target mode: points of plan value per 100% chance of hitting the target
+TARGET_WEEKS = 3        # weeks used to compare plans on their chance of hitting the target
 
 
 @dataclass
@@ -88,8 +91,10 @@ class GameweekPlan:
     horizon_gain: float           # discounted, confidence-adjusted points gained, after hits
     reasoning: list[str] = field(default_factory=list)
     final_squad: list[int] = field(default_factory=list)
-    impact: list[dict] = field(default_factory=list)   # [{gw, before, after}] best XI + captain per week
+    impact: list[dict] = field(default_factory=list)   # [{gw, before, after, chance_before, chance_after}]
     captain_reason: str = ""
+    target: float | None = None
+    target_outlook: dict = field(default_factory=dict)  # next GW: mean, p10, median, p90, chance
 
 
 # ---------------------------------------------------------------------------
@@ -122,6 +127,19 @@ def _best_xi(players: list[tuple[int, float]]) -> tuple[float, tuple[int, int, i
 def weekly_xi(squad: list[int], game: Game, proj: dict[int, list[float]]) -> list[float]:
     n = len(proj[squad[0]]) if squad else 0
     return [_best_xi([(game.players[pid]["element_type"], proj[pid][i]) for pid in squad])[0] for i in range(n)]
+
+
+def xi_ids(squad: list[int], game: Game, proj: dict[int, list[float]], week: int) -> tuple[list[int], int]:
+    """Best XI (ids) and the highest-projected outfield player as captain, for one week."""
+    _, (nd, nm, nf), _ = _best_xi([(game.players[pid]["element_type"], proj[pid][week]) for pid in squad])
+    by_pos: dict[int, list[int]] = defaultdict(list)
+    for pid in squad:
+        by_pos[game.players[pid]["element_type"]].append(pid)
+    for v in by_pos.values():
+        v.sort(key=lambda pid: proj[pid][week], reverse=True)
+    xi = by_pos[1][:1] + by_pos[2][:nd] + by_pos[3][:nm] + by_pos[4][:nf]
+    cap = max((pid for pid in xi if game.players[pid]["element_type"] != 1), key=lambda pid: proj[pid][week])
+    return xi, cap
 
 
 def squad_value(squad: list[int], game: Game, proj: dict[int, list[float]],
@@ -158,6 +176,7 @@ def plan_gameweek(
     free_transfers: int,
     gws: list[int],
     max_hits: int = 1,
+    target: float | None = None,
 ) -> GameweekPlan:
     if gws and len(gws) < PLAN_MIN_HORIZON:
         gws = [g for g in range(gws[0], gws[0] + PLAN_MIN_HORIZON) if g <= game.last_gw]
@@ -254,7 +273,32 @@ def plan_gameweek(
         saved = max(0, min(free_transfers, MAX_FREE_TRANSFERS - 1) - k)
         return value - hits * (HIT_COST + HIT_MARGIN) + saved * ROLL_VALUE
 
-    chosen = max((k for k in best_by_k if k <= max_k), key=score)
+    target_cache: dict[tuple[int, int], list[float]] = {}
+
+    def target_chance(squad: list[int], hits: int) -> float:
+        """Average chance of reaching the target over the next few weeks."""
+        from . import target as T
+        probs = []
+        for w in range(min(TARGET_WEEKS, len(gws))):
+            xi, cap = xi_ids(squad, game, safe, w)
+            need = [pid for pid in xi if (pid, gws[w]) not in target_cache]
+            if need:
+                for pid, smp in T.simulate_players(game, need, gws[w]).items():
+                    target_cache[(pid, gws[w])] = smp
+            samples = {pid: target_cache[(pid, gws[w])] for pid in xi}
+            probs.append(T.chance(T.team_totals(samples, xi, cap, hits * HIT_COST if w == 0 else 0), target))
+        return sum(probs) / len(probs) if probs else 0.0
+
+    def score_with_target(k: int) -> float:
+        base = score(k)
+        if target is None:
+            return base
+        squad, _ = apply(squad_ids, best_by_k[k][1])
+        for pid in squad:
+            ensure(pid)
+        return base + TARGET_WEIGHT * target_chance(squad, max(0, k - free_transfers))
+
+    chosen = max((k for k in best_by_k if k <= max_k), key=score_with_target)
     value, moves = best_by_k[chosen]
     hits = max(0, chosen - free_transfers)
     final_squad, left = apply(squad_ids, moves)
@@ -267,6 +311,36 @@ def plan_gameweek(
     if hits and after_weeks:
         after_weeks[0] -= hits * HIT_COST
     impact = [{"gw": g, "before": round(b, 1), "after": round(a, 1)} for g, b, a in zip(gws, before_weeks, after_weeks)]
+
+    outlook = {}
+    if target is not None and gws:
+        from . import target as T
+        for w, row in enumerate(impact):
+            union = sorted(set(squad_ids) | set(final_squad))
+            samples = T.simulate_players(game, union, gws[w])
+            xb, cb = xi_ids(squad_ids, game, plain, w)
+            xa, ca = xi_ids(final_squad, game, plain, w)
+            if w == 0:
+                # Captain for the target: whoever gives the best chance of reaching it (top 3 candidates).
+                ids = {game.players[pid]["web_name"]: pid for pid in final_squad}
+                xa = [ids[p["name"]] for p in lineup["starting"]]
+                cands = sorted((pid for pid in xa if game.players[pid]["element_type"] != 1),
+                               key=lambda pid: safe[pid][0], reverse=True)[:3]
+                ca, best_p = T.best_captain_for_target(samples, xa, cands, target, hits * HIT_COST)
+                if game.players[ca]["web_name"] != lineup["captain"]:
+                    old = lineup["captain"]
+                    lineup["vice"] = old
+                    lineup["captain"] = game.players[ca]["web_name"]
+                    cp = game.players[ca]
+                    conf, _ = confidence(cp, game)
+                    lineup["captain_reason"] = (
+                        f"{cp['web_name']}: {plain[ca][0]:.1f} projected pts, {fixture_text(game, cp['team'], gws[0])}, "
+                        f"{confidence_label(conf)} confidence; chosen over {old} because he gives your "
+                        f"{target:.0f}-point target the best chance ({best_p * 100:.0f}%): higher ceiling")
+                    lineup["expected"] = round(sum(plain[pid][0] for pid in xa) + plain[ca][0], 1)
+                outlook = T.summary(T.team_totals(samples, xa, ca, hits * HIT_COST), target)
+            row["chance_before"] = round(T.chance(T.team_totals(samples, xb, cb), target), 3)
+            row["chance_after"] = round(T.chance(T.team_totals(samples, xa, ca, hits * HIT_COST if w == 0 else 0), target), 3)
 
     reasoning = []
     if not moves:
@@ -310,6 +384,8 @@ def plan_gameweek(
         final_squad=final_squad,
         impact=impact,
         captain_reason=lineup["captain_reason"],
+        target=target,
+        target_outlook=outlook,
     )
 
 
@@ -348,11 +424,21 @@ def explain_transfer(game: Game, out_id: int, in_id: int, proj: dict[int, list[f
         out_r.append("tough fixtures: " + " ".join(fixture_text(game, po["team"], g) for g in gws[:4]))
     if gws and not game.fixtures_for(po["team"], gws[0]):
         out_r.append(f"no match in GW{gws[0]}")
+    for gw, why in R.unavailable_gws(po).items():
+        if gw in gws:
+            out_r.append(f"misses GW{gw}: {why}")
+    if any(R.ban_risk(po, game.team_played(po["team"]), len(gws))):
+        out_r.append("on 4 yellow cards: one booking from a ban")
+    if R.price_trend(po) <= -R.PRICE_SOON:
+        out_r.append(R.price_note(po) + ": selling now protects your budget")
     _, note_o = confidence(po, game)
     if "cool off" in note_o:
         out_r.append("his points have been running ahead of his underlying stats")
-    if not out_r:
-        out_r.append(f"projected only {sum(proj[out_id]):.1f} pts over GW{gws[0]}–{gws[-1]}")
+    strong = any(k in r for r in out_r for k in ("injur", "chance of playing", "started only", "form ",
+                                                    "tough fixtures", "no match", "misses", "yellow", "suspend"))
+    if not strong:
+        out_r.insert(0, f"projected only {sum(proj[out_id]):.1f} pts over GW{gws[0]}–{gws[-1]} "
+                        f"({sum(proj[out_id]) / max(len(gws), 1):.1f} a week)")
 
     # Why his replacement comes in
     in_r = []
@@ -383,12 +469,28 @@ def explain_transfer(game: Game, out_id: int, in_id: int, proj: dict[int, list[f
     dgw = [g for g in gws if len(game.fixtures_for(pi["team"], g)) >= 2]
     if dgw:
         in_r.append("double gameweek in GW" + ", GW".join(map(str, dgw)))
+    roles = R.set_pieces(pi)
+    if roles:
+        in_r.append(", ".join(roles))
+    rec = game.recent.get(in_id)
+    if rec and rec.get("gws") and rec.get("minutes", 0) >= R.RECENT_MIN_MINUTES:
+        g_, a_ = rec.get("expected_goals", 0), rec.get("expected_assists", 0)
+        if g_ + a_ >= 0.8:
+            in_r.append(f"last {int(rec['gws'])} GWs: {g_:.1f} xG + {a_:.1f} xA, {int(rec.get('starts', 0))} starts")
+    if R.price_trend(pi) >= R.PRICE_SOON:
+        in_r.append(R.price_note(pi) + ": buy before the deadline")
     conf, note_i = confidence(pi, game)
     cautions = []
     for part in filter(None, note_i.split("; ")):
         (cautions if ("cool off" in part or "small sample" in part) else in_r).append(part)
     if availability(pi) < 1:
         cautions.append(pi.get("news") or f"{int(availability(pi) * 100)}% chance of playing")
+    if any(R.ban_risk(pi, game.team_played(pi["team"]), len(gws))):
+        cautions.append("on 4 yellow cards: one booking from a one-match ban")
+    for gw, why in R.unavailable_gws(pi).items():
+        if gw in gws:
+            cautions.append(f"misses GW{gw}: {why}")
+
     sel = float(pi.get("selected_by_percent") or 0)
     if sel and sel < 5:
         in_r.append(f"differential: {sel:.1f}% owned")

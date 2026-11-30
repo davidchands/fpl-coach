@@ -17,9 +17,11 @@ from .analysis import (
     squad_health,
     suggest_transfers,
 )
+from . import research as R
 from .api import FPLClient, FPLError
 from .chips import plan_chips
 from .planner import plan_gameweek
+from .target import ceiling
 
 
 def analyze_team(
@@ -31,8 +33,17 @@ def analyze_team(
     review: bool = True,
     model: str = "blend",
     max_hits: int = 1,
+    target: float | None = None,
 ) -> dict:
-    game = Game(client.bootstrap(), client.fixtures(), model=model)
+    bootstrap = client.bootstrap()
+    finished = [e["id"] for e in bootstrap["events"] if e.get("finished")]
+    recent_live = {}
+    for g in finished[-R.RECENT_GWS:]:
+        try:
+            recent_live[g] = client.live(g, finished=True)
+        except FPLError:
+            pass
+    game = Game(bootstrap, client.fixtures(), model=model, recent=R.recent_form(recent_live))
     if game.current_gw == 0:
         raise FPLError("The season hasn't started yet, so there are no picks to analyse.")
 
@@ -58,7 +69,7 @@ def analyze_team(
     rows = squad_health(game, picks["picks"], gws)
     squad_ids = [p["element"] for p in picks["picks"]]
 
-    plan = plan_gameweek(game, squad_ids, bank, free_transfers, gws, max_hits=max_hits)
+    plan = plan_gameweek(game, squad_ids, bank, free_transfers, gws, max_hits=max_hits, target=target)
 
     report = {
         "team": {
@@ -76,8 +87,12 @@ def analyze_team(
         },
         "horizon": gws,
         "model": model,
+        "target": target,
+        "team_strength": game.strength.table(game.team_short) if game.strength.available else [],
         "squad": [asdict(r) for r in rows],
         "plan": asdict(plan),
+        "ceiling": (ceiling(game, squad_ids, bank, game.upcoming_gws(max(horizon, 6)), target)
+                    if target is not None else None),
         "chip_plan": asdict(plan_chips(game, history, plan.final_squad or squad_ids, plan.bank_after)),
         "lineup": best_lineup(rows),
         "transfers": [asdict(t) for t in suggest_transfers(game, squad_ids, bank, free_transfers, gws)],
