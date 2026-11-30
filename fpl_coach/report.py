@@ -211,15 +211,57 @@ def render(report: dict, color: bool = False, teams: bool = False) -> str:
                 out.append(bullet(f"{s(name, 'bold')}: pattern {s('not used', 'byellow')} ({gp['reason']}{auc_txt}); "
                                   "projections rely on the stats model"))
 
-    if teams and report.get("team_styles"):
-        out.append(heading("Team styles"))
-        rows = [[r["team"], r["style"], f"{r['xg_for']:.2f}", f"{r['xg_against']:.2f}", f"{r['top2_share'] * 100:.0f}%",
-                 f"{r['def_actions_per90']:.1f}", ", ".join(r["concedes_most_to"]) or s("-", "dim")]
-                for r in report["team_styles"]]
-        out.append(table(["Club", "Style", "xG for", "xG against", "Top-2 share", "Def. actions", "Gives points to"],
-                         rows, "llrrrrl", s))
-        out.append(s("Per match. Top-2 share = how much of the team's xG its two main threats take "
-                     "(high = rely on a couple of players). Def. actions = per player per 90.", "dim"))
+    # ------------------------------------------------------------ team play
+    tpl = report.get("team_play") or []
+    sf = report.get("style_factors") or {}
+    if tpl:
+        out.append(heading("How teams play"))
+        by_ctrl = sorted(tpl, key=lambda r: r["control"], reverse=True)
+        by_sot = sorted(tpl, key=lambda r: r["shots_on_target_against"], reverse=True)
+        names = lambda rows: ", ".join(f"{r['team']} {r['control'] * 100:.0f}%" for r in rows)  # noqa: E731
+        if by_ctrl[0]["control"] - by_ctrl[-1]["control"] >= 0.05:
+            out.append(bullet(f"{s('Control the game most', 'bold')} (share of the dangerous play): "
+                              + s(names(by_ctrl[:4]), "bgreen")))
+            out.append(bullet(f"{s('Pinned back most', 'bold')}: " + s(names(by_ctrl[-4:][::-1]), "bred")))
+        if by_sot[0]["shots_on_target_against"] > 0:
+            out.append(bullet(f"{s('Let opponents test the keeper most', 'bold')}: "
+                              + s(", ".join(f"{r['team']} {r['shots_on_target_against']:.1f}" for r in by_sot[:4]),
+                                  "bgreen")
+                              + s(" shots on target a match: good targets for your attackers", "dim")))
+        for g, name in (("ATT", "Midfielders & forwards"), ("DEF", "Defenders & goalkeepers")):
+            info = sf.get(g)
+            if not info:
+                continue
+            if info["used"]:
+                out.append(bullet(f"{s(name, 'bold')}: style factors {s('used', 'bgreen')} in projections: "
+                                  + ", ".join(info["used"])))
+            else:
+                out.append(bullet(f"{s(name, 'bold')}: style shown for context, {s('not used', 'byellow')} in "
+                                  f"projections ({info['reason']})"))
+        if not teams:
+            out.append(s("Add --teams for every club's profile.", "dim"))
+        else:
+            styles = {r["team"]: r["style"] for r in report.get("team_styles") or []}
+            gives = {r["team"]: ", ".join(r["concedes_most_to"]) for r in report.get("team_styles") or []}
+            rows = []
+            for r in by_ctrl:
+                lately = r["recent_control"]
+                trend = ""
+                if lately is not None:
+                    d = lately - r["control"]
+                    trend = s(f"{lately * 100:.0f}%", "bgreen" if d >= 0.04 else "bred" if d <= -0.04 else "white")
+                sh = r["xg_share"]
+                rows.append([s(r["team"], "bold"), f"{r['control'] * 100:.0f}%", trend or s("-", "dim"),
+                             f"{r['xg_for']:.2f}", f"{r['xg_against']:.2f}", f"{r['shots_on_target_against']:.1f}",
+                             f"{sh.get('FWD', 0) * 100:.0f}/{sh.get('MID', 0) * 100:.0f}/{sh.get('DEF', 0) * 100:.0f}",
+                             styles.get(r["team"], ""),
+                             "; ".join(r["labels"]) or s("-", "dim"), gives.get(r["team"]) or s("-", "dim")])
+            out.append(table(["Club", "Control", "Lately", "xG for", "xG ag", "SoT ag", "Chances F/M/D", "Style",
+                              "How they play", "Gives points to"], rows, "lrrrrrrlll", s))
+            out.append(s("Per match. Control = share of the match's dangerous play (FPL threat), a proxy for who "
+                         "spends the game in the other half. Lately = last 4 matches. SoT ag = shots on target "
+                         "allowed. Chances F/M/D = how the team's xG splits between forwards, midfielders and "
+                         "defenders.", "dim"))
 
     # ------------------------------------------------------------------ chips
     cp = report.get("chip_plan")

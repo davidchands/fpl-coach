@@ -22,6 +22,7 @@ from .api import FPLClient, FPLError
 from .chips import plan_chips
 from .patterns import Patterns, team_styles
 from .planner import plan_gameweek
+from .tactics import Tactics
 from .target import ceiling
 
 
@@ -46,8 +47,10 @@ def analyze_team(
         except FPLError:
             pass
     recent_live = {g: live_all[g] for g in finished[-R.RECENT_GWS:] if g in live_all}
-    pats = Patterns({p["id"]: p for p in bootstrap["elements"]}, fixtures, live_all) if live_all else None
-    game = Game(bootstrap, fixtures, model=model, recent=R.recent_form(recent_live), patterns=pats)
+    by_id = {p["id"]: p for p in bootstrap["elements"]}
+    pats = Patterns(by_id, fixtures, live_all) if live_all else None
+    tac = Tactics(by_id, fixtures, live_all) if live_all else None
+    game = Game(bootstrap, fixtures, model=model, recent=R.recent_form(recent_live), patterns=pats, tactics=tac)
     if game.current_gw == 0:
         raise FPLError("The season hasn't started yet, so there are no picks to analyse.")
 
@@ -95,6 +98,8 @@ def analyze_team(
         "team_strength": game.strength.table(game.team_short) if game.strength.available else [],
         "team_styles": team_styles(game, pats),
         "totw_patterns": pats.summary() if pats else {},
+        "team_play": tac.profiles(game.team_short) if tac else [],
+        "style_factors": tac.summary() if tac else {},
         "squad": [asdict(r) for r in rows],
         "plan": asdict(plan),
         "ceiling": (ceiling(game, squad_ids, bank, game.upcoming_gws(max(horizon, 6)), target)

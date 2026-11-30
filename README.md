@@ -79,7 +79,36 @@ Findings from GW1–11 of 2026/27 (119 Team-of-the-Week appearances):
 | Midfielders & forwards | Pattern **passes** its test (AUC 0.80 on unseen weeks, against 0.69 for xG alone). Ball-winning midfielders almost never make it; playing at home, starting every week and playing for a team that creates a lot all help. |
 | Defenders & goalkeepers | Pattern **fails** its test (AUC 0.46): clean sheets are too random to predict this way, so the tool relies on its clean-sheet model instead |
 
-Run `--teams` to see every club's **style** (dominant, open, solid, struggling…, measured from chances created and conceded, how much the team relies on its top two threats, and defensive work rate) and **which positions it gives points away to**. Transfer reasons also name each player's **role** (penalty-box striker, creator, ball-winning defender…).
+### How teams play (measured, not guessed)
+
+fpl-coach measures how every club plays from FPL's own match-by-match stats, then uses that to explain each transfer. For every player in every match, FPL's live data records threat (shots and touches in dangerous areas), creativity, xG, xA, tackles, clearances/blocks/interceptions, recoveries and saves.
+
+| Measure | What it tells you |
+|---|---|
+| **Control** | The team's share of the match's dangerous play: who spends the game in the other half |
+| **Deep defending** | Clearances, blocks and interceptions per match: high means pinned back |
+| **Shots on target allowed** | How often opponents test the keeper: good targets for your attackers |
+| **Chance channel** | How the team's xG splits between forwards, midfielders and defenders |
+| **Player share** | Each player's share of his team's dangerous play, chances created and xG |
+
+This season after GW12:
+
+| Club | Control | Lately | Shots on target allowed | How they play |
+|---|---|---|---|---|
+| ARS | 62% | 59% | 2.8 | controls games; rarely defends its box; keeper rarely tested |
+| MCI | 62% | 60% | 4.0 | controls games; rarely defends its box |
+| TOT | 60% | **77%** | 3.1 | controls games; keeper rarely tested; more control lately |
+| EVE | 48% | 47% | 4.0 | attack runs through the striker (52% of xG) |
+| MUN | 50% | **42%** | 5.6 | wins the ball back a lot; lets opponents test the keeper; less control lately |
+| CRY | 36% | 35% | **6.2** | often pinned back; defends deep; lets opponents test the keeper |
+
+Transfer reasons then read like: *"creates 23% of LIV's chances · LIV control games (59% of the dangerous play, 4th) · next opponent SUN let teams into dangerous areas (3rd most)"*, with cautions such as *"next opponent BHA create a lot"* for a defender.
+
+**Does style actually predict points?** The tool tests it on every run. Each style factor is added to the stats model and must beat it on later gameweeks it hasn't seen, by at least 2.5 standard errors (since 7 factors are tried). On simulated seasons this never switched on a factor for pure noise (0 of 20) and found a real effect in most seasons (13 of 20).
+
+After GW12 the honest answer is **not yet**. A player's share of his team's dangerous play is the most promising factor for attackers, but it doesn't clear the bar. For clean sheets, "the opponent rarely controls games" is just under it (2.48 against 2.5). So style is shown for every club and in every transfer reason, but it only changes projected points once the data proves it, which the tool re-checks automatically each week.
+
+Run `--teams` for every club's full profile, including **which positions it gives points away to**. Transfer reasons also name each player's **role** (penalty-box striker, creator, ball-winning defender…).
 
 ### 2. Squad health check
 Every player in your 15 rated: form, the next five fixtures with difficulty, projected points, and a warning for anything that should worry you (injuries, players who rarely start, poor form, tough runs, blank gameweeks).
@@ -159,7 +188,7 @@ That's it. The first run takes a few seconds while it downloads your season. Aft
 | `--model xg` | Projection model: `blend` (default), `xg` or `form`. See [How it works](#how-it-works) |
 | `--no-review` | Skip the season review (much faster, fewer requests) |
 | `--json` | Print everything as JSON, to feed your own tools |
-| `--teams` | Also show every club's playing style and the positions it gives points away to |
+| `--teams` | Also show every club's full playing profile: control, shots allowed, where its chances come from, and the positions it gives points away to |
 | `--no-color` | Plain text, no colours (also when output goes to a file, or with `NO_COLOR=1`) |
 | `--no-cache` | Ignore the cache and fetch fresh data |
 
@@ -281,6 +310,9 @@ FPL doesn't publish it without a login, so fpl-coach works it out from your tran
 **Why are selling prices sometimes off?**
 Your real selling price (after price rises) also needs a login, so current prices are used. You may have slightly less money than the tool thinks.
 
+**Why not use Understat, FBref or Opta for tactics?**
+Understat, the main free source of shot data, has been offline since 2 November 2026. FBref lost its advanced stats in January 2026 when Opta ended the data agreement, and sites like SofaScore and FotMob don't allow scraping. FPL's own match stats are free, official and live, and they turn out to be detailed enough to measure how teams play.
+
 **It says "The FPL API is unavailable".**
 FPL switches off its API while it updates between gameweeks. Try again in an hour or two.
 
@@ -296,6 +328,8 @@ FPL switches off its API while it updates between gameweeks. Try again in an hou
 - [x] Research layer: opponent strength from data, recent form, set pieces, suspension risk, absences, price changes
 - [x] Points-target mode with simulation and budget ceiling
 - [x] Team-of-the-Week pattern learning (self-validating), team styles, player roles
+- [x] How teams play: control, deep defending, shots allowed, chance channels, player shares, matchup reasons (self-validating)
+- [ ] Predicted lineups from a lineup provider (optional API key)
 - [ ] Show the full Wildcard / Free Hit squad, not just its value
 - [ ] Chip planning that combines chips (e.g. Wildcard → Bench Boost)
 - [ ] Mini-league comparison and effective ownership
@@ -328,6 +362,7 @@ The project is small on purpose:
 | `fpl_coach/research.py` | Every extra piece of evidence: team strength, recent form, set pieces, bans, prices |
 | `fpl_coach/target.py` | The points-target simulator and the budget ceiling |
 | `fpl_coach/patterns.py` | Team-of-the-Week pattern learning and validation, team styles, player roles |
+| `fpl_coach/tactics.py` | How teams play (control, deep defending, shots allowed, chance channels), player shares, matchup reasons and the significance test for style factors |
 | `fpl_coach/coach.py` | Glues them together into one report |
 | `fpl_coach/report.py` · `style.py` · `cli.py` | Terminal output, colours and command-line options |
 | `tests/` | A fake season that never calls the real API |

@@ -651,7 +651,7 @@ def test_report_shows_patterns_and_teams(client, capsys, monkeypatch):
     monkeypatch.setattr(client, "live", lambda gw, finished=False: live.get(gw, {"elements": []}))
     assert main(["analyze", "123", "--no-review", "--teams", "--no-color"], client=client) == 0
     out = capsys.readouterr().out
-    assert "What wins Team of the Week" in out and "Team styles" in out
+    assert "What wins Team of the Week" in out and "How teams play" in out
 
 
 def test_pattern_tilt_does_not_inflate_on_average(client):

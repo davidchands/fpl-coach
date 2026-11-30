@@ -67,12 +67,13 @@ class Game:
     """Static game state: players, teams, gameweeks and fixtures."""
 
     def __init__(self, bootstrap: dict, fixtures: list, model: str = "blend",
-                 recent: dict[int, dict] | None = None, patterns=None) -> None:
+                 recent: dict[int, dict] | None = None, patterns=None, tactics=None) -> None:
         if model not in MODELS:
             raise ValueError(f"model must be one of {MODELS}")
         self.model = model
         self.recent = recent or {}
         self.patterns = patterns  # validated Team-of-the-Week pattern (patterns.Patterns) or None
+        self.tactics = tactics    # how teams play (tactics.Tactics) or None; only validated factors tilt points
         self.players = {p["id"]: p for p in bootstrap["elements"]}
         api_scoring = (bootstrap.get("game_config") or {}).get("scoring") or {}
         self.scoring = {k: api_scoring.get(k, v) for k, v in DEFAULT_SCORING.items()}
@@ -291,6 +292,9 @@ def fixture_points(p: dict, game: Game, fixture) -> float:
     rel = reliability(p, game)
     xg_pts = rel * xg + (1 - rel) * 0.5
     tilt = game.patterns.multiplier(p, fx) if game.patterns is not None and fx["opp"] is not None else 1.0
+    if game.tactics is not None and fx["opp"] is not None:
+        tilt *= game.tactics.multiplier(p, fx)
+    tilt = max(0.8, min(1.2, tilt))  # the two learned tilts together never move a projection more than 20%
     if game.model == "xg":
         return xg_pts * tilt
     return (XG_WEIGHT * xg_pts + (1 - XG_WEIGHT) * form_pts) * tilt

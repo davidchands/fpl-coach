@@ -488,6 +488,13 @@ def explain_transfer(game: Game, out_id: int, in_id: int, proj: dict[int, list[f
                 pos_name = {1: "goalkeepers", 2: "defenders", 3: "midfielders", 4: "forwards"}[pi["element_type"]]
                 in_r.append(f"next opponent {game.team_short(fx0[0]['opp'])} gives away {vuln:.1f}x the average "
                             f"FPL points to {pos_name}")
+    style_cautions = []
+    if game.tactics is not None and gws:
+        fx0 = game.fixtures_for(pi["team"], gws[0])
+        if fx0:
+            good, bad = game.tactics.matchup_notes(pi, fx0[0], game.team_short)
+            in_r.extend(good)
+            style_cautions.extend(bad)
     rec = game.recent.get(in_id)
     if rec and rec.get("gws") and rec.get("minutes", 0) >= R.RECENT_MIN_MINUTES:
         g_, a_ = rec.get("expected_goals", 0), rec.get("expected_assists", 0)
@@ -496,7 +503,7 @@ def explain_transfer(game: Game, out_id: int, in_id: int, proj: dict[int, list[f
     if R.price_trend(pi) >= R.PRICE_SOON:
         in_r.append(R.price_note(pi) + ": buy before the deadline")
     conf, note_i = confidence(pi, game)
-    cautions = []
+    cautions = list(style_cautions)
     for part in filter(None, note_i.split("; ")):
         (cautions if ("cool off" in part or "small sample" in part) else in_r).append(part)
     if availability(pi) < 1:

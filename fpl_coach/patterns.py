@@ -64,6 +64,11 @@ def build_rows(players: dict[int, dict], fixtures: list, live_by_gw: dict[int, d
             explain = e.get("explain") or []
             if not p or not explain:
                 continue
+            # FPL lists a player's current club: drop matches from before a mid-season move.
+            explain = [ex for ex in explain if (f_ := fx_by_id.get(ex.get("fixture")))
+                       and p["team"] in (f_["team_h"], f_["team_a"])]
+            if not explain:
+                continue
             st = e.get("stats", {})
             share = 1 / len(explain)
             first = fx_by_id.get(explain[0].get("fixture"))
@@ -169,11 +174,11 @@ class Model:
         return sorted(zip(self.features, self.weights[1:]), key=lambda t: -abs(t[1]))
 
 
-def fit(rows: list[dict], features: list[str], l2: float = 1.0, iters: int = 12) -> Model:
+def fit(rows: list[dict], features: list[str], l2: float = 1.0, iters: int = 12, target: str = "totw") -> Model:
     mean = {f: sum(r[f] for r in rows) / len(rows) for f in features}
     sd = {f: (math.sqrt(sum((r[f] - mean[f]) ** 2 for r in rows) / len(rows)) or 1.0) for f in features}
     X = [[1.0] + [(r[f] - mean[f]) / sd[f] for f in features] for r in rows]
-    y = [r["totw"] for r in rows]
+    y = [r[target] for r in rows]
     k = len(features) + 1
     base = max(1e-3, min(0.999, sum(y) / len(y)))
     w = [math.log(base / (1 - base))] + [0.0] * (k - 1)
@@ -195,12 +200,14 @@ def fit(rows: list[dict], features: list[str], l2: float = 1.0, iters: int = 12)
                 hess[a][a] += l2
         step = _solve(hess, grad)
         w = [wi - si for wi, si in zip(w, step)]
+        if max(abs(si) for si in step) < 1e-5:  # converged (Newton usually needs 4-6 steps)
+            break
     return Model(features, mean, sd, w, base)
 
 
-def auc(rows: list[dict], score) -> float | None:
-    pos = [score(r) for r in rows if r["totw"]]
-    neg = [score(r) for r in rows if not r["totw"]]
+def auc(rows: list[dict], score, target: str = "totw") -> float | None:
+    pos = [score(r) for r in rows if r[target]]
+    neg = [score(r) for r in rows if not r[target]]
     if not pos or not neg:
         return None
     s = sum(1.0 if p > n else 0.5 if p == n else 0.0 for p in pos for n in neg)
