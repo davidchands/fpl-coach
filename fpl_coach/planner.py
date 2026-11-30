@@ -469,9 +469,25 @@ def explain_transfer(game: Game, out_id: int, in_id: int, proj: dict[int, list[f
     dgw = [g for g in gws if len(game.fixtures_for(pi["team"], g)) >= 2]
     if dgw:
         in_r.append("double gameweek in GW" + ", GW".join(map(str, dgw)))
+    from .patterns import player_role
+    role = player_role(pi, game)
     roles = R.set_pieces(pi)
-    if roles:
-        in_r.append(", ".join(roles))
+    in_r.append("role: " + role + (" · " + ", ".join(roles) if roles else ""))
+    if game.patterns is not None and gws:
+        fx0 = game.fixtures_for(pi["team"], gws[0])
+        if fx0:
+            ch = game.patterns.totw_chance(pi, fx0[0])
+            gp = game.patterns.groups.get("ATT" if pi["element_type"] >= 3 else "DEF")
+            if ch is not None and gp and gp.model:
+                ratio = ch / gp.model.base_rate
+                if ratio >= 1.3:
+                    in_r.append(f"fits the Team-of-the-Week pattern: {ch * 100:.0f}% chance next GW "
+                                f"({ratio:.1f}x a typical starter)")
+            vuln = game.patterns.opponent_vulnerability(fx0[0]["opp"], pi["element_type"])
+            if vuln and vuln >= 1.2:
+                pos_name = {1: "goalkeepers", 2: "defenders", 3: "midfielders", 4: "forwards"}[pi["element_type"]]
+                in_r.append(f"next opponent {game.team_short(fx0[0]['opp'])} gives away {vuln:.1f}x the average "
+                            f"FPL points to {pos_name}")
     rec = game.recent.get(in_id)
     if rec and rec.get("gws") and rec.get("minutes", 0) >= R.RECENT_MIN_MINUTES:
         g_, a_ = rec.get("expected_goals", 0), rec.get("expected_assists", 0)

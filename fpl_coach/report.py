@@ -35,7 +35,7 @@ def _rank(n) -> str:
     return f"{n:,}" if isinstance(n, int) else "-"
 
 
-def render(report: dict, color: bool = False) -> str:
+def render(report: dict, color: bool = False, teams: bool = False) -> str:
     s = Style(color)
 
     def heading(text: str) -> str:
@@ -183,6 +183,43 @@ def render(report: dict, color: bool = False) -> str:
         out.append(s("Other single transfers worth considering, each on its own within your budget.", "dim"))
     else:
         out.append("No single transfer clearly improves your squad. Rolling the transfer is fine.")
+
+    # ------------------------------------------------------------- patterns
+    tp = report.get("totw_patterns") or {}
+    if tp:
+        out.append(heading("What wins Team of the Week"))
+        pf = tp["points_from"]
+        out.append(f"From {tp['appearances']} Team-of-the-Week appearances in {tp['gameweeks']} gameweeks "
+                   f"(average {tp['avg_points']} pts):")
+        out.append(bullet(f"their points came from goals {s(str(pf['goals']) + '%', 'bold')}, bonus "
+                          f"{s(str(pf['bonus']) + '%', 'bold')}, appearance {pf['appearance']}%, clean sheets "
+                          f"{pf['clean_sheets']}%, assists {pf['assists']}%"))
+        out.append(bullet(f"{s(str(tp['got_bonus']) + '%', 'bold')} got bonus points, "
+                          f"{s(str(tp['scored_or_assisted']) + '%', 'bold')} scored or assisted"))
+        out.append(bullet(f"defenders: {tp['defenders_clean_sheet']}% kept a clean sheet, {tp['defenders_home']}% "
+                          f"played at home; forwards: {tp['forwards_home']}% at home"))
+        for g, name in (("ATT", "Midfielders & forwards"), ("DEF", "Defenders & goalkeepers")):
+            gp = tp["groups"].get(g)
+            if not gp:
+                continue
+            if gp["used"]:
+                drivers = ", ".join((s("+", "bgreen") if w > 0 else s("-", "bred")) + " " + f for f, w in gp["drivers"])
+                out.append(bullet(f"{s(name, 'bold')}: pattern {s('used', 'bgreen')} (tested on recent weeks, "
+                                  f"AUC {gp['auc']:.2f}). Strongest signals: {drivers}"))
+            else:
+                auc_txt = f", AUC {gp['auc']:.2f}" if gp["auc"] is not None else ""
+                out.append(bullet(f"{s(name, 'bold')}: pattern {s('not used', 'byellow')} ({gp['reason']}{auc_txt}); "
+                                  "projections rely on the stats model"))
+
+    if teams and report.get("team_styles"):
+        out.append(heading("Team styles"))
+        rows = [[r["team"], r["style"], f"{r['xg_for']:.2f}", f"{r['xg_against']:.2f}", f"{r['top2_share'] * 100:.0f}%",
+                 f"{r['def_actions_per90']:.1f}", ", ".join(r["concedes_most_to"]) or s("-", "dim")]
+                for r in report["team_styles"]]
+        out.append(table(["Club", "Style", "xG for", "xG against", "Top-2 share", "Def. actions", "Gives points to"],
+                         rows, "llrrrrl", s))
+        out.append(s("Per match. Top-2 share = how much of the team's xG its two main threats take "
+                     "(high = rely on a couple of players). Def. actions = per player per 90.", "dim"))
 
     # ------------------------------------------------------------------ chips
     cp = report.get("chip_plan")

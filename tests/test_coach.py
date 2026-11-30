@@ -542,3 +542,133 @@ def test_ceiling_is_at_least_the_current_team(game, client):
 def test_report_shows_ceiling_with_target(client, capsys):
     assert main(["analyze", "123", "--no-review", "--target", "70", "--no-color"], client=client) == 0
     assert "best possible squad" in capsys.readouterr().out
+
+
+# --- Team-of-the-Week patterns -------------------------------------------------------
+import math  # noqa: E402
+import random  # noqa: E402
+
+from fpl_coach import patterns as PT  # noqa: E402
+
+
+def _synthetic_season(client, gws=10, pattern=True, seed=1):
+    """Per-GW live data with explain + TOTW flags. With pattern=True, attackers' hauls follow
+    their xG and home advantage (a real, learnable pattern); otherwise TOTW is random."""
+    rng = random.Random(seed)
+    b = client.bootstrap()
+    players = {p["id"]: p for p in b["elements"]}
+    fixtures, fid = [], 1
+    for f in client.fixtures():
+        if f["event"] and f["event"] <= gws:
+            fixtures.append(dict(f, id=fid))
+            fid += 1
+    live = {}
+    for gw in range(1, gws + 1):
+        elements = []
+        for f in (x for x in fixtures if x["event"] == gw):
+            for p in players.values():
+                if p["team"] not in (f["team_h"], f["team_a"]):
+                    continue
+                starts = 1 if p["starts"] == 10 else 0
+                home = p["team"] == f["team_h"]
+                xg = p["expected_goals_per_90"] * (1.3 if home else 0.8) if starts else 0.0
+                goals = sum(1 for _ in range(4) if rng.random() < xg / 4)
+                pts = (2 + goals * {1: 10, 2: 6, 3: 5, 4: 4}[p["element_type"]] + (3 if goals else 0)) if starts else 0
+                if not pattern:
+                    pts = rng.randint(0, 12) if starts else 0
+                elements.append({"id": p["id"], "stats": {
+                    "minutes": 90 if starts else 0, "starts": starts, "total_points": pts, "expected_goals": round(xg, 2),
+                    "expected_assists": 0.05, "expected_goals_conceded": 1.2, "defensive_contribution": 5,
+                    "in_dreamteam": False},
+                    "explain": [{"fixture": f["id"], "stats": [
+                        {"identifier": "minutes", "points": 2 if starts else 0, "value": 90},
+                        {"identifier": "goals_scored", "points": max(0, pts - 2 - (3 if goals else 0)), "value": goals},
+                        {"identifier": "bonus", "points": 3 if goals else 0, "value": 3 if goals else 0}]}]})
+        for e in sorted(elements, key=lambda e: -e["stats"]["total_points"])[:11]:
+            e["stats"]["in_dreamteam"] = True
+        live[gw] = {"elements": elements}
+    return players, fixtures, live
+
+
+def test_patterns_learn_a_real_pattern_and_validate_it(client):
+    players, fixtures, live = _synthetic_season(client, pattern=True)
+    pats = PT.Patterns(players, fixtures, live)
+    att = pats.groups["ATT"]
+    assert att.used and att.auc_test >= PT.MIN_AUC
+    drivers = dict(att.importance)
+    assert drivers["home"] > 0  # home advantage was built into the synthetic hauls
+    summ = pats.summary()
+    assert summ["appearances"] == 11 * 10 and 0 <= summ["got_bonus"] <= 100
+
+
+def test_patterns_reject_pure_luck(client):
+    players, fixtures, live = _synthetic_season(client, pattern=False, seed=3)
+    pats = PT.Patterns(players, fixtures, live)
+    assert not any(g.used and (g.auc_test or 0) < PT.MIN_AUC for g in pats.groups.values())
+    # whatever happens, an unvalidated group never changes projections
+    for g, gp in pats.groups.items():
+        if not gp.used:
+            p = next(x for x in players.values() if PT.GROUP[x["element_type"]] == g)
+            assert pats.multiplier(p, {"opp": 2, "home": True, "fdr": 3}) == 1.0
+
+
+def test_pattern_tilt_is_capped(client):
+    players, fixtures, live = _synthetic_season(client, pattern=True)
+    pats = PT.Patterns(players, fixtures, live)
+    lo, hi = PT.PATTERN_CAP
+    for p in players.values():
+        for opp in (1, 5):
+            m = pats.multiplier(p, {"opp": opp, "home": True, "fdr": 3})
+            assert lo <= m <= hi
+
+
+def test_logistic_fit_recovers_signal():
+    rng = random.Random(0)
+    rows = []
+    for _ in range(600):
+        x = rng.gauss(0, 1)
+        rows.append({"a": x, "b": rng.gauss(0, 1), "totw": 1 if rng.random() < 1 / (1 + math.exp(-(-2 + 1.5 * x))) else 0})
+    m = PT.fit(rows, ["a", "b"])
+    w = dict(m.importance())
+    assert w["a"] > 0.8 and abs(w["b"]) < 0.4
+    assert PT.auc(rows, m.predict) > 0.75
+
+
+def test_roles_and_styles(game):
+    mid = dict(next(p for p in game.players.values() if p["element_type"] == 3),
+               expected_goals_per_90=1.0, expected_assists_per_90=0.6)
+    assert "attacking" in PT.player_role(mid, game)
+    holder = dict(mid, expected_goals_per_90=0.01, expected_assists_per_90=0.01, defensive_contribution_per_90=20)
+    assert PT.player_role(holder, game) == "holding midfielder"
+    styles = PT.team_styles(game, None)
+    labels = {"dominant", "open, high-scoring", "attack-minded", "defensive, low-scoring", "solid", "struggling", "balanced"}
+    assert len(styles) == len(game.teams) and {r["style"] for r in styles} <= labels
+
+
+def test_report_shows_patterns_and_teams(client, capsys, monkeypatch):
+    players, fixtures, live = _synthetic_season(client, pattern=True)
+    monkeypatch.setattr(client, "fixtures", lambda: fixtures + [f for f in client.f if (f["event"] or 99) > 10])
+    monkeypatch.setattr(client, "live", lambda gw, finished=False: live.get(gw, {"elements": []}))
+    assert main(["analyze", "123", "--no-review", "--teams", "--no-color"], client=client) == 0
+    out = capsys.readouterr().out
+    assert "What wins Team of the Week" in out and "Team styles" in out
+
+
+def test_pattern_tilt_does_not_inflate_on_average(client):
+    players, fixtures, live = _synthetic_season(client, pattern=True)
+    pats = PT.Patterns(players, fixtures, live)
+    gp = pats.groups["ATT"]
+    tilts = [min(PT.PATTERN_CAP[1], max(PT.PATTERN_CAP[0],
+                 PT._raw_tilt(gp.model.predict(r), gp.baseline.predict(r)) / gp.model.norm))
+             for r in pats.rows if PT.GROUP[r["pos"]] == "ATT"]
+    assert abs(sum(tilts) / len(tilts) - 1.0) < 0.03
+
+
+def test_tilt_rewards_what_stats_miss(client):
+    """Same player, same stats: the pattern prefers home games (built into the synthetic hauls)."""
+    players, fixtures, live = _synthetic_season(client, pattern=True)
+    pats = PT.Patterns(players, fixtures, live)
+    p = next(x for x in players.values() if x["element_type"] == 4 and x["starts"] == 10)
+    home = pats.multiplier(p, {"opp": 3 if p["team"] != 3 else 4, "home": True, "fdr": 3})
+    away = pats.multiplier(p, {"opp": 3 if p["team"] != 3 else 4, "home": False, "fdr": 3})
+    assert home > away

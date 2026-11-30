@@ -20,6 +20,7 @@ from .analysis import (
 from . import research as R
 from .api import FPLClient, FPLError
 from .chips import plan_chips
+from .patterns import Patterns, team_styles
 from .planner import plan_gameweek
 from .target import ceiling
 
@@ -36,14 +37,17 @@ def analyze_team(
     target: float | None = None,
 ) -> dict:
     bootstrap = client.bootstrap()
+    fixtures = client.fixtures()
     finished = [e["id"] for e in bootstrap["events"] if e.get("finished")]
-    recent_live = {}
-    for g in finished[-R.RECENT_GWS:]:
+    live_all = {}
+    for g in finished:  # finished gameweeks are cached for a week, so this is cheap after the first run
         try:
-            recent_live[g] = client.live(g, finished=True)
+            live_all[g] = client.live(g, finished=True)
         except FPLError:
             pass
-    game = Game(bootstrap, client.fixtures(), model=model, recent=R.recent_form(recent_live))
+    recent_live = {g: live_all[g] for g in finished[-R.RECENT_GWS:] if g in live_all}
+    pats = Patterns({p["id"]: p for p in bootstrap["elements"]}, fixtures, live_all) if live_all else None
+    game = Game(bootstrap, fixtures, model=model, recent=R.recent_form(recent_live), patterns=pats)
     if game.current_gw == 0:
         raise FPLError("The season hasn't started yet, so there are no picks to analyse.")
 
@@ -89,6 +93,8 @@ def analyze_team(
         "model": model,
         "target": target,
         "team_strength": game.strength.table(game.team_short) if game.strength.available else [],
+        "team_styles": team_styles(game, pats),
+        "totw_patterns": pats.summary() if pats else {},
         "squad": [asdict(r) for r in rows],
         "plan": asdict(plan),
         "ceiling": (ceiling(game, squad_ids, bank, game.upcoming_gws(max(horizon, 6)), target)

@@ -31,6 +31,8 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--target", type=float, metavar="POINTS",
                    help="Points target per gameweek, e.g. 70: shows your chance of reaching it and "
                         "picks the captain and plan that give the best chance")
+    a.add_argument("--teams", action="store_true",
+                   help="Also show every club's playing style and the positions it gives points away to")
     a.add_argument("--max-hits", type=int, default=1,
                    help="Most -4 hits the plan may take (default 1, 0 = never take a hit)")
     a.add_argument("--no-review", action="store_true", help="Skip the season review (fewer API calls)")
@@ -65,7 +67,7 @@ def main(argv: list[str] | None = None, client: FPLClient | None = None) -> int:
     if args.json:
         print(json.dumps(report, indent=2))
     else:
-        print(render(report, color=should_color(sys.stdout, args.color)), end="")
+        print(render(report, color=should_color(sys.stdout, args.color), teams=args.teams), end="")
     return 0
 
 

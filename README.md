@@ -58,6 +58,29 @@ In target mode, the captain is the player who gives your team the best chance of
 
 The simulator treats clean sheets as a team event, so a defence keeps or concedes together. It also models players starting, being benched or coming off the bench, and bookings. Each player's simulated average is matched to his projection.
 
+### What wins Team of the Week (learned from this season)
+Every run, the tool studies **every Team of the Week so far** and compares those players with every other starter. It only uses what was known *before* kick-off:
+- the player's xG, xA and defensive actions per 90, his start rate and points per start;
+- home or away;
+- his own team's attacking output;
+- how many chances his opponent concedes, and how many FPL points it gives away to his position;
+- penalty duties.
+
+It learns a pattern for each position group on the earlier weeks, then **tests it on the most recent weeks before trusting it**. A pattern is only used if it predicts those unseen weeks well (AUC ≥ 0.65), and then only as a gentle tilt of ±15% at most. That tilt adds **only what the pattern knows beyond xG, xA and points per start**, so player quality is never counted twice.
+
+Findings from GW1–11 of 2026/27 (119 Team-of-the-Week appearances):
+
+| | |
+|---|---|
+| How they scored | goals 35%, **bonus 20%**, appearance 16%, clean sheets 14%, assists 11% |
+| Bonus | **98%** got bonus points; **85%** scored or assisted (100% of midfielders and forwards) |
+| Defenders | **81%** kept a clean sheet; 62% played at home |
+| Forwards | **68%** played at home |
+| Midfielders & forwards | Pattern **passes** its test (AUC 0.80 on unseen weeks, against 0.69 for xG alone). Ball-winning midfielders almost never make it; playing at home, starting every week and playing for a team that creates a lot all help. |
+| Defenders & goalkeepers | Pattern **fails** its test (AUC 0.46): clean sheets are too random to predict this way, so the tool relies on its clean-sheet model instead |
+
+Run `--teams` to see every club's **style** (dominant, open, solid, struggling…, measured from chances created and conceded, how much the team relies on its top two threats, and defensive work rate) and **which positions it gives points away to**. Transfer reasons also name each player's **role** (penalty-box striker, creator, ball-winning defender…).
+
 ### 2. Squad health check
 Every player in your 15 rated: form, the next five fixtures with difficulty, projected points, and a warning for anything that should worry you (injuries, players who rarely start, poor form, tough runs, blank gameweeks).
 
@@ -136,6 +159,7 @@ That's it. The first run takes a few seconds while it downloads your season. Aft
 | `--model xg` | Projection model: `blend` (default), `xg` or `form`. See [How it works](#how-it-works) |
 | `--no-review` | Skip the season review (much faster, fewer requests) |
 | `--json` | Print everything as JSON, to feed your own tools |
+| `--teams` | Also show every club's playing style and the positions it gives points away to |
 | `--no-color` | Plain text, no colours (also when output goes to a file, or with `NO_COLOR=1`) |
 | `--no-cache` | Ignore the cache and fetch fresh data |
 
@@ -271,6 +295,7 @@ FPL switches off its API while it updates between gameweeks. Try again in an hou
 - [x] Underlying-stats model (xG, xA, clean sheets, saves, defensive contributions)
 - [x] Research layer: opponent strength from data, recent form, set pieces, suspension risk, absences, price changes
 - [x] Points-target mode with simulation and budget ceiling
+- [x] Team-of-the-Week pattern learning (self-validating), team styles, player roles
 - [ ] Show the full Wildcard / Free Hit squad, not just its value
 - [ ] Chip planning that combines chips (e.g. Wildcard → Bench Boost)
 - [ ] Mini-league comparison and effective ownership
@@ -302,6 +327,7 @@ The project is small on purpose:
 | `fpl_coach/chips.py` | The chip planner: chip values per week, squad builder, best timing |
 | `fpl_coach/research.py` | Every extra piece of evidence: team strength, recent form, set pieces, bans, prices |
 | `fpl_coach/target.py` | The points-target simulator and the budget ceiling |
+| `fpl_coach/patterns.py` | Team-of-the-Week pattern learning and validation, team styles, player roles |
 | `fpl_coach/coach.py` | Glues them together into one report |
 | `fpl_coach/report.py` · `style.py` · `cli.py` | Terminal output, colours and command-line options |
 | `tests/` | A fake season that never calls the real API |
