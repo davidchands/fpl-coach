@@ -53,6 +53,7 @@ PAIR_SHORTLIST = 10
 MAX_FREE_TRANSFERS = 5
 TARGET_WEIGHT = 10.0    # in target mode: points of plan value per 100% chance of hitting the target
 TARGET_WEEKS = 3        # weeks used to compare plans on their chance of hitting the target
+STICK_MARGIN = 2.0      # a new plan must beat the plan from your last run by this much to replace it
 
 
 @dataclass
@@ -71,6 +72,8 @@ class PlannedTransfer:
     warning: str = ""
     confidence: str = ""
     cautions: list[str] = field(default_factory=list)
+    out_id: int = 0
+    in_id: int = 0
 
 
 @dataclass
@@ -95,6 +98,8 @@ class GameweekPlan:
     captain_reason: str = ""
     target: float | None = None
     target_outlook: dict = field(default_factory=dict)  # next GW: mean, p10, median, p90, chance
+    captain_views: dict = field(default_factory=dict)   # when stats-only and form-only views pick different captains
+    stability: list[str] = field(default_factory=list)  # how this plan relates to the one from your last run
 
 
 # ---------------------------------------------------------------------------
@@ -177,7 +182,12 @@ def plan_gameweek(
     gws: list[int],
     max_hits: int = 1,
     target: float | None = None,
+    prior_moves: list[tuple[int, int]] | None = None,
 ) -> GameweekPlan:
+    """Best transfers + XI + captain for the next gameweek.
+
+    prior_moves: the transfers suggested by your last run for this same gameweek ([] if it said
+    to hold). They are kept unless today's best plan beats them by STICK_MARGIN points."""
     if gws and len(gws) < PLAN_MIN_HORIZON:
         gws = [g for g in range(gws[0], gws[0] + PLAN_MIN_HORIZON) if g <= game.last_gw]
 
@@ -267,11 +277,13 @@ def plan_gameweek(
                     if v > best_by_k.get(k, (-1e9, []))[0]:
                         best_by_k[k] = (v, trial)
 
-    def score(k: int) -> float:
-        value, _ = best_by_k[k]
+    def score_of(value: float, k: int) -> float:
         hits = max(0, k - free_transfers)
         saved = max(0, min(free_transfers, MAX_FREE_TRANSFERS - 1) - k)
         return value - hits * (HIT_COST + HIT_MARGIN) + saved * ROLL_VALUE
+
+    def score(k: int) -> float:
+        return score_of(best_by_k[k][0], k)
 
     target_cache: dict[tuple[int, int], list[float]] = {}
 
@@ -289,17 +301,74 @@ def plan_gameweek(
             probs.append(T.chance(T.team_totals(samples, xi, cap, hits * HIT_COST if w == 0 else 0), target))
         return sum(probs) / len(probs) if probs else 0.0
 
-    def score_with_target(k: int) -> float:
-        base = score(k)
+    def total_score(value: float, moves_: list[tuple[int, int]]) -> float:
+        k = len(moves_)
+        base = score_of(value, k)
         if target is None:
             return base
-        squad, _ = apply(squad_ids, best_by_k[k][1])
+        squad, _ = apply(squad_ids, moves_)
         for pid in squad:
             ensure(pid)
         return base + TARGET_WEIGHT * target_chance(squad, max(0, k - free_transfers))
 
+    def score_with_target(k: int) -> float:
+        return total_score(*best_by_k[k])
+
     chosen = max((k for k in best_by_k if k <= max_k), key=score_with_target)
     value, moves = best_by_k[chosen]
+
+    # --- Stability: keep last run's plan unless today's is clearly better.
+    stability: list[str] = []
+    name = lambda pid: game.players[pid]["web_name"]  # noqa: E731
+    describe = lambda ms: ", ".join(f"{name(o)} → {name(i)}" for o, i in ms) or "no transfer"  # noqa: E731
+    if prior_moves is not None:
+        squad_set = set(squad_ids)
+        done = [(o, i) for o, i in prior_moves if o not in squad_set and i in squad_set]
+        todo = [(o, i) for o, i in prior_moves if (o, i) not in done]
+        problem = ""
+        for o, i in todo:
+            if o not in game.players or i not in game.players:
+                problem = "a player in it is no longer in the game"
+            elif o not in squad_set:
+                problem = f"{name(o)} is no longer in your squad"
+            elif i in squad_set:
+                problem = f"you already own {name(i)}"
+            elif not game.selectable(game.players[i]):
+                problem = f"{name(i)} is now unavailable"
+            elif game.players[o]["element_type"] != game.players[i]["element_type"]:
+                problem = "the positions no longer match"
+            if problem:
+                break
+        if not problem and todo:
+            for o, i in todo:
+                cost.setdefault(i, game.players[i]["now_cost"])
+                cost.setdefault(o, game.players[o]["now_cost"])
+                ensure(i)
+            new, left_ = apply(squad_ids, todo)
+            if not _legal(new, game, left_):
+                problem = "it no longer fits your budget or the 3-per-club rule"
+        if done:
+            stability.append(f"Already done from your last plan: {describe(done)}.")
+        if problem:
+            stability.append(f"Last run's plan ({describe(todo)}) isn't possible any more: {problem}.")
+        elif sorted(todo) != sorted(moves) and len(todo) <= max_k:
+            new, _ = apply(squad_ids, todo)
+            prior_value = value_of(new)
+            gain = total_score(value, moves) - total_score(prior_value, todo)
+            if gain < STICK_MARGIN:
+                stability.append(
+                    f"Kept the plan from your last run ({describe(todo)}). Today's best alternative "
+                    f"({describe(moves)}) is only {gain:+.1f} points better over the coming weeks, below the "
+                    f"{STICK_MARGIN:.0f}-point bar for changing plans.")
+                value, moves = prior_value, todo
+            else:
+                stability.append(
+                    f"Plan changed since your last run: {describe(todo)} → {describe(moves)}, "
+                    f"{gain:+.1f} points better over the coming weeks (the bar for changing is "
+                    f"{STICK_MARGIN:.0f}).")
+        elif todo or prior_moves == []:
+            stability.append("Same plan as your last run.")
+    chosen = len(moves)
     hits = max(0, chosen - free_transfers)
     final_squad, left = apply(squad_ids, moves)
     for pid in final_squad:
@@ -364,6 +433,8 @@ def plan_gameweek(
 
     spent = {o: cost[i] - cost[o] for o, i in moves}
     transfers = [explain_transfer(game, o, i, plain, gws, cost, spent, moves) for o, i in moves]
+    for t, (o, i) in zip(transfers, moves):
+        t.out_id, t.in_id = o, i
 
     return GameweekPlan(
         gw=gws[0] if gws else 0,
@@ -386,6 +457,8 @@ def plan_gameweek(
         captain_reason=lineup["captain_reason"],
         target=target,
         target_outlook=outlook,
+        captain_views=lineup.get("captain_views", {}),
+        stability=stability,
     )
 
 
@@ -544,6 +617,23 @@ def explain_transfer(game: Game, out_id: int, in_id: int, proj: dict[int, list[f
     )
 
 
+def _captain_views(game: Game, ids: list[int], gw: int) -> dict:
+    """Best captain by underlying stats alone and by recent form alone; {} when they agree."""
+    if not ids or not gw or game.model != "blend":
+        return {}
+    picks = {}
+    old = game.model
+    try:
+        for view, model in (("stats", "xg"), ("form", "form")):
+            game.model = model
+            pts = {pid: project(game.players[pid], game, [gw])[0] for pid in ids}
+            best = max(pts, key=pts.get)
+            picks[view] = {"name": game.players[best]["web_name"], "id": best, "points": round(pts[best], 1)}
+    finally:
+        game.model = old
+    return picks if picks["stats"]["id"] != picks["form"]["id"] else {}
+
+
 def _lineup_details(squad: list[int], game: Game, plain: dict[int, list[float]],
                     safe: dict[int, list[float]], gw: int) -> dict:
     """Pick the XI and captain on confidence-adjusted points; show plain projections."""
@@ -582,7 +672,15 @@ def _lineup_details(squad: list[int], game: Game, plain: dict[int, list[float]],
             other = game.players[top_plain]
             reason += (f"; chosen over {other['web_name']} ({nxt(top_plain):.1f}) because his points are "
                        "more reliable")
+    views = _captain_views(game, [r[0] for r in xi if r[1] != 1], gw) if caps else {}
+    if views:
+        chosen = game.players[caps[0][0]]["web_name"]
+        st, fm = views["stats"], views["form"]
+        reason += (f". Underlying stats alone favour {st['name']} ({st['points']:.1f}), recent form alone "
+                   f"favours {fm['name']} ({fm['points']:.1f}); {chosen} comes from the 60/40 blend of both, "
+                   "which predicted real points best when tested on 2026/27 GW4–13")
     return {
+        "captain_views": views,
         "formation": f"{nd}-{nm}-{nf}",
         "starting": [info(r) for r in xi],
         "bench": [info(r) for r in bench],

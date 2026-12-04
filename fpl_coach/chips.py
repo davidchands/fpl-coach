@@ -37,6 +37,7 @@ MAX_LOOKAHEAD = 12
 # Expected-points gain below which a chip isn't worth playing yet (keep it for a better week),
 # unless it's about to expire. Benchmarks from FPL analysts: a good Bench Boost or Triple
 # Captain is worth roughly 15-25 points in a double gameweek, 8-12 in a normal one.
+CHIP_STICK = 3.0  # new chip timing must beat last run's by this many points to replace it
 WORTH_IT = {"bboost": 10.0, "3xc": 8.0, "freehit": 12.0, "wildcard": 15.0}
 
 
@@ -109,7 +110,8 @@ def build_squad(game: Game, budget: int, score_fn, pool: dict[int, list[int]], s
 # ---------------------------------------------------------------------------
 # Chip planner
 # ---------------------------------------------------------------------------
-def plan_chips(game: Game, history: dict, squad_ids: list[int], bank: float) -> ChipPlan:
+def plan_chips(game: Game, history: dict, squad_ids: list[int], bank: float,
+               prior: dict[str, int] | None = None) -> ChipPlan:
     next_gw = game.next_gw or game.current_gw + 1
     used = history.get("chips", [])
 
@@ -193,6 +195,30 @@ def plan_chips(game: Game, history: dict, squad_ids: list[int], bank: float) -> 
             if total > best_total:
                 best_total, best_assign = total, assign
 
+    # Stability: keep the chip weeks from your last run unless the new timing is clearly better.
+    stick_notes = []
+    if prior and best_assign:
+        kept = dict(best_assign)
+        for c, g in prior.items():
+            if c in kept and g in slots and g <= stop[c]:
+                kept[c] = g
+        used_weeks = [g for g in kept.values() if g is not None]
+        if kept != best_assign and len(used_weeks) == len(set(used_weeks)):
+            kept_total = sum(value.get((g, c), 0.0) for c, g in kept.items() if g is not None)
+            gain = best_total - kept_total
+            moved = [c for c in chips_now if kept.get(c) != best_assign.get(c)]
+            label = lambda c, g: f"{CHIP_LABELS.get(c, c)} GW{g}" if g else f"{CHIP_LABELS.get(c, c)} held"  # noqa: E731
+            if gain < CHIP_STICK:
+                stick_notes.append(
+                    "Kept your chip timing from last run (" + ", ".join(label(c, kept[c]) for c in moved)
+                    + f"): moving it would gain only {gain:+.1f} points, below the {CHIP_STICK:.0f}-point bar.")
+                best_assign, best_total = kept, kept_total
+            else:
+                stick_notes.append(
+                    "Chip timing changed since your last run: " + ", ".join(
+                        f"{label(c, kept[c])} → {label(c, best_assign[c])}" for c in moved)
+                    + f" ({gain:+.1f} points better).")
+
     advice = []
     row_by_gw = {r["gw"]: r for r in weekly}
     for c in chips_now:
@@ -228,7 +254,7 @@ def plan_chips(game: Game, history: dict, squad_ids: list[int], bank: float) -> 
         if b:
             blanks[g] = b
 
-    notes = []
+    notes = list(stick_notes)
     if not doubles and not blanks:
         notes.append("No double or blank gameweeks scheduled in this window: chips are timed on fixtures and form.")
     if later:

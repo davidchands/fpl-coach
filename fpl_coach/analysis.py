@@ -74,6 +74,7 @@ class Game:
         self.recent = recent or {}
         self.patterns = patterns  # validated Team-of-the-Week pattern (patterns.Patterns) or None
         self.tactics = tactics    # how teams play (tactics.Tactics) or None; only validated factors tilt points
+        self.overrides: dict[int, float] = {}  # your own team news: player id -> chance of playing next gameweek
         self.players = {p["id"]: p for p in bootstrap["elements"]}
         api_scoring = (bootstrap.get("game_config") or {}).get("scoring") or {}
         self.scoring = {k: api_scoring.get(k, v) for k, v in DEFAULT_SCORING.items()}
@@ -367,6 +368,8 @@ def project(p: dict, game: Game, gws: list[int]) -> list[float]:
     out = []
     for i, gw in enumerate(gws):
         a = (1 - (1 - avail) * (keep**i)) * (1 - ban[i])
+        if gw == game.next_gw and p["id"] in game.overrides:  # --doubt / --out: next gameweek only
+            a *= game.overrides[p["id"]]
         fixtures = game.fixtures_for(p["team"], gw)
         pts = sum(fixture_points(p, game, f) for f in fixtures)
         if gw in missing:  # known absence (e.g. can't face parent club): lose one match

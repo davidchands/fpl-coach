@@ -43,6 +43,13 @@ def build_parser() -> argparse.ArgumentParser:
     colour.add_argument("--no-color", "--no-colour", dest="color", action="store_false",
                         help="Plain text output")
     a.add_argument("--no-cache", action="store_true", help="Always fetch fresh data")
+    a.add_argument("--doubt", metavar="NAMES", default="",
+                   help="Players you've heard are doubtful for next gameweek, comma-separated "
+                        "(e.g. \"Rogers,Calafiori\"): planned as 50%% to play")
+    a.add_argument("--out", metavar="NAMES", default="",
+                   help="Players you've heard will miss next gameweek, comma-separated")
+    a.add_argument("--fresh", action="store_true",
+                   help="Ignore the plan saved by your last run and plan from scratch")
     return parser
 
 
@@ -60,6 +67,9 @@ def main(argv: list[str] | None = None, client: FPLClient | None = None) -> int:
             model=args.model,
             max_hits=max(0, args.max_hits),
             target=args.target,
+            doubt=[n for n in args.doubt.split(",") if n.strip()],
+            out=[n for n in args.out.split(",") if n.strip()],
+            fresh=args.fresh,
         )
     except FPLError as e:
         print(f"error: {e}", file=sys.stderr)

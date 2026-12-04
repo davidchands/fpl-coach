@@ -191,6 +191,9 @@ That's it. The first run takes a few seconds while it downloads your season. Aft
 | `--teams` | Also show every club's full playing profile: control, shots allowed, where its chances come from, and the positions it gives points away to |
 | `--no-color` | Plain text, no colours (also when output goes to a file, or with `NO_COLOR=1`) |
 | `--no-cache` | Ignore the cache and fetch fresh data |
+| `--doubt "Rogers,Calafiori"` | Your own team news: players you've heard are doubtful next gameweek are planned as 50% to play (captain, lineup and transfers adjust) |
+| `--out "Rogers"` | Players you've heard will miss next gameweek. Add the club if a name is shared: `--out "Barnes:NEW"` |
+| `--fresh` | Ignore the plan saved by your last run and plan from scratch |
 
 Examples:
 
@@ -299,6 +302,31 @@ Or from the command line: `fpl-coach analyze 1234567 --json`.
 
 ---
 
+### Plans that don't flip-flop
+
+fpl-coach remembers the plan it gave you last time, on your own computer only (`~/.cache/fpl-coach/plans/`). On the next run it keeps that plan unless a new one is **at least 2 points better** over the coming weeks (3 points for chip timing). When it changes its mind it tells you why:
+
+```
+↻ Kept the plan from your last run (Rogers → Barnes). Today's best alternative (Palmer → Gibbs-White) is only +0.8 points better over the coming weeks, below the 2-point bar for changing plans.
+↻ Chip timing changed since your last run: Free Hit GW14 → Free Hit GW17 (+6.2 points better).
+```
+
+Transfers you've already made are recognised, and a saved plan that's no longer possible (a player sold, injured or unaffordable) is explained and replaced.
+
+### Captain: stats vs form, tested
+
+Projections blend underlying stats (60%) with recent form (40%). We replayed 2026/27 GW4–13 using only the data available before each week, and checked which mix best predicted the points players actually scored (1,574 player-gameweeks):
+
+| Mix (stats / form) | Correlation with real points |
+|---|---|
+| 100 / 0 | 0.207 |
+| 80 / 20 | 0.222 |
+| **60 / 40 (used)** | **0.225** |
+| 40 / 60 | 0.222 |
+| 0 / 100 | 0.212 |
+
+When the stats-only and form-only views would pick different captains, the report shows both, so you can see the trade-off.
+
 ## FAQ
 
 **Is it safe? Does it need my password?**
@@ -329,7 +357,8 @@ FPL switches off its API while it updates between gameweeks. Try again in an hou
 - [x] Points-target mode with simulation and budget ceiling
 - [x] Team-of-the-Week pattern learning (self-validating), team styles, player roles
 - [x] How teams play: control, deep defending, shots allowed, chance channels, player shares, matchup reasons (self-validating)
-- [ ] Predicted lineups from a lineup provider (optional API key)
+- [x] Plan memory (no flip-flopping), your own team news (`--doubt`, `--out`), captain stats-vs-form view
+- [ ] Free lineup-prediction model trained on FPL start/minutes history, scored every gameweek
 - [ ] Show the full Wildcard / Free Hit squad, not just its value
 - [ ] Chip planning that combines chips (e.g. Wildcard → Bench Boost)
 - [ ] Mini-league comparison and effective ownership
@@ -362,6 +391,7 @@ The project is small on purpose:
 | `fpl_coach/research.py` | Every extra piece of evidence: team strength, recent form, set pieces, bans, prices |
 | `fpl_coach/target.py` | The points-target simulator and the budget ceiling |
 | `fpl_coach/patterns.py` | Team-of-the-Week pattern learning and validation, team styles, player roles |
+| `fpl_coach/memory.py` | Saves the last plan on your computer so the next run only changes it for a clear gain |
 | `fpl_coach/tactics.py` | How teams play (control, deep defending, shots allowed, chance channels), player shares, matchup reasons and the significance test for style factors |
 | `fpl_coach/coach.py` | Glues them together into one report |
 | `fpl_coach/report.py` · `style.py` · `cli.py` | Terminal output, colours and command-line options |

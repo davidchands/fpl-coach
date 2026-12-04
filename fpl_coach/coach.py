@@ -6,6 +6,7 @@ JSON output, a web app or an MCP server.
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import asdict
 
 from .analysis import (
@@ -18,6 +19,7 @@ from .analysis import (
     suggest_transfers,
 )
 from . import research as R
+from . import memory
 from .api import FPLClient, FPLError
 from .chips import plan_chips
 from .patterns import Patterns, team_styles
@@ -36,7 +38,13 @@ def analyze_team(
     model: str = "blend",
     max_hits: int = 1,
     target: float | None = None,
+    doubt: list[str] | None = None,
+    out: list[str] | None = None,
+    fresh: bool = False,
+    remember: bool = True,
 ) -> dict:
+    """doubt / out: player names you've heard are doubtful (50% to play) or out, next gameweek only.
+    fresh: ignore the plan saved by your last run. remember: save this run's plan for next time."""
     bootstrap = client.bootstrap()
     fixtures = client.fixtures()
     finished = [e["id"] for e in bootstrap["events"] if e.get("finished")]
@@ -72,11 +80,35 @@ def analyze_team(
         notes.append("Free transfers are estimated from your history; pass --free-transfers to set them.")
     notes.append("Sell prices use current prices; your real sell price can be lower after price rises.")
 
+    squad_ids = [p["element"] for p in picks["picks"]]
+    marked = {}
+    for names, chance_, label in ((doubt, DOUBT_CHANCE, "doubtful"), (out, 0.0, "out")):
+        for pid in resolve_players(game, names or [], squad_ids):
+            game.overrides[pid] = chance_
+            marked[pid] = label
+    if marked:
+        notes.append("Your team news for GW{}: ".format(game.next_gw) + ", ".join(
+            f"{game.players[pid]['web_name']} {label}" for pid, label in marked.items())
+            + f" (doubtful = {DOUBT_CHANCE:.0%} chance of playing; applies to next gameweek only).")
+
     gws = game.upcoming_gws(horizon)
     rows = squad_health(game, picks["picks"], gws)
-    squad_ids = [p["element"] for p in picks["picks"]]
+    for r in rows:
+        if r.id in marked:
+            r.flags.insert(0, f"you marked {marked[r.id]}")
 
-    plan = plan_gameweek(game, squad_ids, bank, free_transfers, gws, max_hits=max_hits, target=target)
+    cache_dir = getattr(client, "cache_dir", None) if remember else None
+    saved = None if fresh else memory.load(cache_dir, team_id)
+    prior_moves = None
+    if saved and saved.get("gw") == game.next_gw:
+        prior_moves = [tuple(m) for m in saved.get("transfers", [])]
+    prior_chips = (saved or {}).get("chips") or None
+
+    plan = plan_gameweek(game, squad_ids, bank, free_transfers, gws, max_hits=max_hits, target=target,
+                         prior_moves=prior_moves)
+    chip_plan = plan_chips(game, history, plan.final_squad or squad_ids, plan.bank_after, prior=prior_chips)
+    memory.save(cache_dir, team_id, plan.gw, [(t.out_id, t.in_id) for t in plan.transfers],
+                {a.chip: a.gw for a in chip_plan.advice if a.gw})
 
     report = {
         "team": {
@@ -104,7 +136,7 @@ def analyze_team(
         "plan": asdict(plan),
         "ceiling": (ceiling(game, squad_ids, bank, game.upcoming_gws(max(horizon, 6)), target)
                     if target is not None else None),
-        "chip_plan": asdict(plan_chips(game, history, plan.final_squad or squad_ids, plan.bank_after)),
+        "chip_plan": asdict(chip_plan),
         "lineup": best_lineup(rows),
         "transfers": [asdict(t) for t in suggest_transfers(game, squad_ids, bank, free_transfers, gws)],
         "chips": chip_status(game, history, rows),
@@ -123,3 +155,43 @@ def analyze_team(
         report["review"] = season_review(game, history, picks_by_gw, live_by_gw)
 
     return report
+
+
+DOUBT_CHANCE = 0.5
+
+
+def _norm(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in text if not unicodedata.combining(c)).lower().replace(" ", "").replace(".", "")
+
+
+def resolve_players(game: Game, names: list[str], squad_ids: list[int]) -> list[int]:
+    """Turn names like "Rogers", "gibbs-white" or "Barnes:NEW" into player ids.
+
+    Accents and capitals don't matter. If a name fits several players, your own squad wins;
+    otherwise you're asked to add the club (e.g. "Barnes:NEW")."""
+    found = []
+    for raw in names:
+        raw = raw.strip()
+        if not raw:
+            continue
+        name, _, club = raw.partition(":")
+        key, club = _norm(name), club.strip().upper()
+        pool = [p for p in game.players.values() if not club or game.team_short(p["team"]) == club]
+
+        def full(p):
+            return _norm(f"{p.get('first_name', '')}{p.get('second_name', '')}")
+
+        matches = ([p for p in pool if _norm(p["web_name"]) == key]
+                   or [p for p in pool if full(p) == key or _norm(p.get("second_name", "")) == key]
+                   or [p for p in pool if key and key in _norm(p["web_name"])])
+        if len(matches) > 1:
+            mine = [p for p in matches if p["id"] in squad_ids]
+            matches = mine if len(mine) == 1 else matches
+        if not matches:
+            raise FPLError(f"No player called '{raw}'. Use the name as FPL shows it, e.g. 'Gibbs-White'.")
+        if len(matches) > 1:
+            options = ", ".join(f"{p['web_name']}:{game.team_short(p['team'])}" for p in matches[:6])
+            raise FPLError(f"'{raw}' fits several players ({options}). Add the club, e.g. '{options.split(', ')[0]}'.")
+        found.append(matches[0]["id"])
+    return found

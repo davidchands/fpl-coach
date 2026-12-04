@@ -83,6 +83,11 @@ def render(report: dict, color: bool = False, teams: bool = False) -> str:
     pl = report.get("plan")
     if pl and pl.get("formation"):
         out.append(heading(f"Your plan for GW{pl['gw']}"))
+        for line in pl.get("stability") or []:
+            colour = "byellow" if line.startswith(("Plan changed", "Last run's plan")) else "bcyan"
+            out.append(s("↻ " + line, colour))
+        if pl.get("stability"):
+            out.append("")
         if pl["transfers"]:
             out.append(s("1. Make these transfers:", "bold", "bblue"))
             for tr in pl["transfers"]:

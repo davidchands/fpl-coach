@@ -74,7 +74,11 @@ def simulate_players(game: Game, ids: list[int], gw: int, n: int = SIMULATIONS, 
     for pid in ids:
         p = game.players[pid]
         fixtures = game.fixtures_for(p["team"], gw)
-        plan[pid] = (p, [(_player_params(p, game, fx), fx) for fx in fixtures])
+        params = [(_player_params(p, game, fx), fx) for fx in fixtures]
+        if gw == game.next_gw and pid in game.overrides:  # your own team news (--doubt / --out)
+            for par, _ in params:
+                par["avail"] *= game.overrides[pid]
+        plan[pid] = (p, params)
 
     # Shared per-team goals conceded, one draw per (team, fixture) per simulation.
     team_fx = {}
