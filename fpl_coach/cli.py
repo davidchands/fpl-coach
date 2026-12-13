@@ -5,12 +5,15 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import datetime
 
-from . import __version__
+from . import __version__, memory
+from .analysis import Game
 from .api import FPLClient, FPLError
 from .coach import analyze_team
-from .report import render
-from .style import should_color
+from .report import render, render_review
+from .review import last_finished_gw, review_gameweek
+from .style import Style, should_color
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -50,12 +53,71 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Players you've heard will miss next gameweek, comma-separated")
     a.add_argument("--fresh", action="store_true",
                    help="Ignore the plan saved by your last run and plan from scratch")
+
+    for name, helptext in (("history", "Every plan the tool has given you (saved on this computer)"),
+                           ("review", "How a finished gameweek's decisions turned out")):
+        x = sub.add_parser(name, help=helptext)
+        x.add_argument("team_id", type=int, help="Your team ID")
+        if name == "history":
+            x.add_argument("--last", type=int, default=10, help="How many runs to show (default 10)")
+        else:
+            x.add_argument("--gw", type=int, help="Gameweek to review (default: the last finished one)")
+        c = x.add_mutually_exclusive_group()
+        c.add_argument("--color", "--colour", dest="color", action="store_true", default=None)
+        c.add_argument("--no-color", "--no-colour", dest="color", action="store_false")
     return parser
+
+
+def _history(client, args) -> int:
+    s = Style(should_color(sys.stdout, args.color))
+    entries = memory.read_log(getattr(client, "cache_dir", None), args.team_id)
+    if not entries:
+        print("No saved plans yet. Every 'fpl-coach analyze' run from v0.9 on is logged here.")
+        return 0
+    for e in entries[-max(1, args.last):]:
+        try:
+            when = datetime.fromisoformat(e.get("time", "")).astimezone().strftime("%a %d %b %H:%M")
+        except ValueError:
+            when = (e.get("time") or "")[:16].replace("T", " ")
+        moves = ", ".join(f"{m['out']} → {m['in']}" for m in e.get("transfers", [])) or "no transfer"
+        print(s(f"{when}  GW{e.get('gw')}", "bold") + f"  {moves}" + (s(f"  (-{e['hits'] * 4} hit)", "bred")
+                                                                         if e.get("hits") else ""))
+        for m in e.get("deferred", []):
+            print(s(f"    wait: {m['out']} → {m['in']} until after GW{e.get('gw')}", "byellow"))
+        print(f"    captain {e.get('captain')}, vice {e.get('vice')}, expected {e.get('expected_points')}")
+        for line in e.get("stability", []):
+            print(s("    ↻ " + line, "bcyan"))
+        opts = e.get("options") or {}
+        used = [f"--{k.replace('_', '-')} {v if not isinstance(v, list) else ','.join(v)}"
+                for k, v in opts.items() if v not in (None, False, [], 5, 1, "blend")]
+        if used:
+            print(s("    options: " + " ".join(used), "dim"))
+    return 0
+
+
+def _review(client, args) -> int:
+    s = Style(should_color(sys.stdout, args.color))
+    game = Game(client.bootstrap(), client.fixtures())
+    gw = args.gw or last_finished_gw(game, client.fixtures())
+    if not gw:
+        print("No finished gameweek yet.")
+        return 0
+    rv = review_gameweek(client, game, args.team_id, gw, memory.read_log(getattr(client, "cache_dir", None),
+                                                                         args.team_id))
+    print(s(f"How GW{gw} went", "bold", "bcyan"))
+    print("\n".join(render_review(rv, s)))
+    return 0
 
 
 def main(argv: list[str] | None = None, client: FPLClient | None = None) -> int:
     args = build_parser().parse_args(argv)
-    client = client or FPLClient(use_cache=not args.no_cache)
+    client = client or FPLClient(use_cache=not getattr(args, "no_cache", False))
+    if args.command in ("history", "review"):
+        try:
+            return _history(client, args) if args.command == "history" else _review(client, args)
+        except FPLError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
     try:
         report = analyze_team(
             client,

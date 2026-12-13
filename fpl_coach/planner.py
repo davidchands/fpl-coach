@@ -54,6 +54,8 @@ MAX_FREE_TRANSFERS = 5
 TARGET_WEIGHT = 10.0    # in target mode: points of plan value per 100% chance of hitting the target
 TARGET_WEEKS = 3        # weeks used to compare plans on their chance of hitting the target
 STICK_MARGIN = 2.0      # a new plan must beat the plan from your last run by this much to replace it
+WAIT_MARGIN = 0.5       # waiting a week must beat transferring now by this much (stops endless postponing)
+PRICE_WAIT_COST = 0.3   # rough cost of waiting when the player you want is about to rise (or yours to fall)
 
 
 @dataclass
@@ -100,6 +102,9 @@ class GameweekPlan:
     target_outlook: dict = field(default_factory=dict)  # next GW: mean, p10, median, p90, chance
     captain_views: dict = field(default_factory=dict)   # when stats-only and form-only views pick different captains
     stability: list[str] = field(default_factory=list)  # how this plan relates to the one from your last run
+    deferred: list[PlannedTransfer] = field(default_factory=list)  # good moves that are better made next week
+    timing: list[str] = field(default_factory=list)     # why each deferred move should wait
+    planned_moves: list = field(default_factory=list)   # [(out_id, in_id)] the full plan, now + deferred
 
 
 # ---------------------------------------------------------------------------
@@ -368,6 +373,12 @@ def plan_gameweek(
                     f"{STICK_MARGIN:.0f}).")
         elif todo or prior_moves == []:
             stability.append("Same plan as your last run.")
+    # --- Timing: is each move better made now, or after this gameweek?
+    planned_moves = list(moves)
+    deferred_moves, timing = _timing_check(game, squad_ids, moves, free_transfers, safe, plain, baseline, gws,
+                                           apply, ensure)
+    moves = [m for m in moves if m not in deferred_moves]
+
     chosen = len(moves)
     hits = max(0, chosen - free_transfers)
     final_squad, left = apply(squad_ids, moves)
@@ -431,10 +442,16 @@ def plan_gameweek(
         if unused > 0:
             reasoning.append(f"Keeps {unused} free transfer(s) for next week.")
 
-    spent = {o: cost[i] - cost[o] for o, i in moves}
-    transfers = [explain_transfer(game, o, i, plain, gws, cost, spent, moves) for o, i in moves]
+    spent = {o: cost[i] - cost[o] for o, i in planned_moves}
+    transfers = [explain_transfer(game, o, i, plain, gws, cost, spent, planned_moves) for o, i in moves]
     for t, (o, i) in zip(transfers, moves):
         t.out_id, t.in_id = o, i
+    deferred = [explain_transfer(game, o, i, plain, gws, cost, spent, planned_moves) for o, i in deferred_moves]
+    for t, (o, i) in zip(deferred, deferred_moves):
+        t.out_id, t.in_id = o, i
+    if deferred_moves and not moves:
+        reasoning = [f"Hold this week: the best transfer{'s are' if len(deferred_moves) > 1 else ' is'} better "
+                     f"made after GW{gws[0]} (see below)."]
 
     return GameweekPlan(
         gw=gws[0] if gws else 0,
@@ -459,6 +476,9 @@ def plan_gameweek(
         target_outlook=outlook,
         captain_views=lineup.get("captain_views", {}),
         stability=stability,
+        deferred=deferred,
+        timing=timing,
+        planned_moves=[list(m) for m in planned_moves],
     )
 
 
@@ -615,6 +635,84 @@ def explain_transfer(game: Game, out_id: int, in_id: int, proj: dict[int, list[f
         position=pos, out_reasons=out_r, in_reasons=in_r, weekly=weekly,
         summary=summary, warning=warning, confidence=confidence_label(conf), cautions=cautions,
     )
+
+
+def _split_value(now_squad: list[int], later_squad: list[int], game: Game, proj: dict[int, list[float]],
+                 baseline: list[float]) -> float:
+    """Like squad_value, but the first week is played with now_squad and later weeks with later_squad."""
+    n = len(baseline)
+    value = 0.0
+    for i in range(n):
+        squad = now_squad if i == 0 else later_squad
+        xi, _, bench = _best_xi([(game.players[pid]["element_type"], proj[pid][i]) for pid in squad])
+        w = DISCOUNT**i
+        value += w * (xi + BENCH_WEIGHT * bench)
+        if xi < baseline[i]:
+            value -= w * DOWNSIDE * (baseline[i] - xi)
+    return value
+
+
+def _transfer_bank(free_transfers: int, now: int, later: int) -> tuple[int, float]:
+    """Hits paid, and free transfers left two weeks from now, when making `now` moves this week and
+    `later` moves next week."""
+    hits_now = max(0, now - free_transfers)
+    ft_next = min(MAX_FREE_TRANSFERS, max(0, free_transfers - now) + 1)
+    hits_later = max(0, later - ft_next)
+    ft_after = min(MAX_FREE_TRANSFERS, max(0, ft_next - later) + 1)
+    return hits_now + hits_later, ft_after
+
+
+def _timing_check(game: Game, squad: list[int], moves: list[tuple[int, int]], free_transfers: int,
+                  safe: dict, plain: dict, baseline: list[float], gws: list[int], apply, ensure):
+    """Postpone a move to next week when that is clearly at least as good as making it now.
+
+    Waiting keeps the player you'd sell for this gameweek (good if his fixture is better), can avoid a
+    hit (next week brings another free transfer), and costs a little if prices are about to move."""
+    if not moves or len(gws) < 2:
+        return [], []
+    for o, i in moves:
+        ensure(o)
+        ensure(i)
+    full, _ = apply(squad, moves)
+
+    def score(deferred: list[tuple[int, int]]) -> float:
+        now_moves = [m for m in moves if m not in deferred]
+        now_squad, left = apply(squad, now_moves)
+        if not _legal(now_squad, game, left):
+            return float("-inf")  # e.g. the postponed sale was paying for a purchase made now
+        hits, ft_after = _transfer_bank(free_transfers, len(now_moves), len(deferred))
+        price = 0.0
+        for o, i in deferred:
+            if R.price_trend(game.players[i]) >= R.PRICE_SOON:
+                price += PRICE_WAIT_COST
+            if R.price_trend(game.players[o]) <= -R.PRICE_SOON:
+                price += PRICE_WAIT_COST
+        return _split_value(now_squad, full, game, safe, baseline) - hits * HIT_COST + ROLL_VALUE * ft_after - price
+
+    deferred: list[tuple[int, int]] = []
+    best = score([])
+    # Try the moves that help least this week first.
+    for m in sorted(moves, key=lambda m: safe[m[1]][0] - safe[m[0]][0]):
+        trial = score(deferred + [m])
+        if trial >= best + WAIT_MARGIN:
+            deferred.append(m)
+            best = trial
+    notes = []
+    for o, i in deferred:
+        po, pi = game.players[o], game.players[i]
+        why = []
+        if plain[o][0] > plain[i][0]:
+            why.append(f"{po['web_name']} has the better GW{gws[0]} ({fixture_text(game, po['team'], gws[0])}: "
+                       f"{plain[o][0]:.1f} vs {plain[i][0]:.1f} projected)")
+        hits_now, _ = _transfer_bank(free_transfers, len(moves), 0)
+        hits_wait, _ = _transfer_bank(free_transfers, len(moves) - len(deferred), len(deferred))
+        if hits_wait < hits_now:
+            why.append("waiting avoids a hit, because next week brings another free transfer")
+        if not why:
+            why.append(f"{po['web_name']} is the better pick for GW{gws[0]} once bench and captaincy are counted")
+        notes.append(f"Wait with {po['web_name']} → {pi['web_name']} until after GW{gws[0]}: " + "; ".join(why)
+                     + f". It's still the right move for GW{gws[1]} onwards.")
+    return deferred, notes
 
 
 def _captain_views(game: Game, ids: list[int], gw: int) -> dict:

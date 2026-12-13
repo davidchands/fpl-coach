@@ -24,6 +24,7 @@ from .api import FPLClient, FPLError
 from .chips import plan_chips
 from .patterns import Patterns, team_styles
 from .planner import plan_gameweek
+from .review import last_finished_gw, review_gameweek
 from .tactics import Tactics
 from .target import ceiling
 
@@ -99,16 +100,25 @@ def analyze_team(
 
     cache_dir = getattr(client, "cache_dir", None) if remember else None
     saved = None if fresh else memory.load(cache_dir, team_id)
-    prior_moves = None
-    if saved and saved.get("gw") == game.next_gw:
-        prior_moves = [tuple(m) for m in saved.get("transfers", [])]
+    prior_moves = memory.prior_for(saved, game.next_gw)
     prior_chips = (saved or {}).get("chips") or None
 
     plan = plan_gameweek(game, squad_ids, bank, free_transfers, gws, max_hits=max_hits, target=target,
                          prior_moves=prior_moves)
     chip_plan = plan_chips(game, history, plan.final_squad or squad_ids, plan.bank_after, prior=prior_chips)
-    memory.save(cache_dir, team_id, plan.gw, [(t.out_id, t.in_id) for t in plan.transfers],
-                {a.chip: a.gw for a in chip_plan.advice if a.gw})
+    chips_timed = {a.chip: a.gw for a in chip_plan.advice if a.gw}
+    memory.save(cache_dir, team_id, plan.gw, [tuple(m) for m in plan.planned_moves], chips_timed,
+                later=[(t.out_id, t.in_id) for t in plan.deferred])
+    memory.log_run(cache_dir, team_id, {
+        "gw": plan.gw,
+        "transfers": [_logged(t) for t in plan.transfers],
+        "deferred": [_logged(t) for t in plan.deferred],
+        "hits": plan.hits, "captain": plan.captain, "vice": plan.vice,
+        "expected_points": plan.expected_points, "stability": plan.stability, "timing": plan.timing,
+        "chips": chips_timed,
+        "options": {"doubt": doubt or [], "out": out or [], "target": target, "max_hits": max_hits,
+                    "fresh": fresh, "horizon": horizon, "model": model},
+    })
 
     report = {
         "team": {
@@ -142,6 +152,13 @@ def analyze_team(
         "chips": chip_status(game, history, rows),
         "notes": notes,
     }
+
+    try:
+        done = last_finished_gw(game, fixtures)
+        if done:
+            report["last_gw"] = review_gameweek(client, game, team_id, done, memory.read_log(cache_dir, team_id))
+    except Exception:  # noqa: BLE001 - the look back is a bonus: never fail the run because of it
+        pass
 
     if review:
         finished = [g["event"] for g in history.get("current", []) if g["event"] <= game.finished_gws]
@@ -195,3 +212,10 @@ def resolve_players(game: Game, names: list[str], squad_ids: list[int]) -> list[
             raise FPLError(f"'{raw}' fits several players ({options}). Add the club, e.g. '{options.split(', ')[0]}'.")
         found.append(matches[0]["id"])
     return found
+
+
+def _logged(t) -> dict:
+    """A transfer as saved in the plan log, with this week's projections for the review."""
+    week = t.weekly[0] if t.weekly else {}
+    return {"out": t.out, "in": t.into, "out_id": t.out_id, "in_id": t.in_id,
+            "proj_out": week.get("out"), "proj_in": week.get("in")}

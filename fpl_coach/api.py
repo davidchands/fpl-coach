@@ -99,6 +99,10 @@ class FPLClient:
     def history(self, team_id: int) -> dict:
         return self.get(f"entry/{team_id}/history/")
 
+    def transfers(self, team_id: int) -> list:
+        """Every transfer this team has made this season (FPL lists them publicly)."""
+        return self.get(f"entry/{team_id}/transfers/")
+
     def picks(self, team_id: int, gw: int, finished: bool = False) -> dict:
         return self.get(f"entry/{team_id}/event/{gw}/picks/", ttl=LONG_TTL if finished else None)
 

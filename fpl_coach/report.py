@@ -35,6 +35,53 @@ def _rank(n) -> str:
     return f"{n:,}" if isinstance(n, int) else "-"
 
 
+VERDICT_COLOUR = {"worked": "bgreen", "about even": "white", "good decision, bad luck": "bgreen",
+                  "right call, lost this week": "bgreen", "lost this week": "byellow", "got lucky": "byellow",
+                  "missed": "bred"}
+WHO = {"you": "You made", "both": "You and the tool made", "tool only": "The tool advised (you didn't make it)",
+       "tool said wait": "The tool said to wait with"}
+
+
+def render_review(rv: dict, s: Style = _plain) -> list[str]:
+    """Lines for 'how last gameweek's decisions turned out'."""
+    out = []
+    pts = rv.get("your_points")
+    avg = rv.get("average")
+    if pts is not None:
+        head = f"You scored {s(pts, 'bold')}"
+        if rv.get("hit_cost"):
+            head += s(f" (after a -{rv['hit_cost']} hit)", "dim")
+        if avg:
+            head += f"; average {avg}"
+        out.append("  " + head + ".")
+    if not rv.get("had_advice"):
+        out.append(s("  No saved advice from before that deadline (the plan log started with v0.9), so only your "
+                     "own decisions are reviewed.", "dim"))
+    items = rv.get("transfers", []) + rv.get("tool_only", []) + rv.get("tool_waited", [])
+    for d in items:
+        colour = VERDICT_COLOUR.get(d["verdict"], "white")
+        out.append(f"  {s(WHO.get(d['who'], d['who']), 'bold')}: {d['out']} → {d['into']}   "
+                   + s(d["verdict"].upper(), colour, "bold"))
+        out.append(s(f"     {d['into']}: {d['in_line']}  |  {d['out']}: {d['out_line']}", "dim"))
+        exp = "" if d.get("expected_gain") is None else f"Projected before the deadline {s.signed(d['expected_gain'])}, "
+        out.append(f"     {exp}points from chances {s.signed(d['chance_gain'])}, actual points {s.signed(d['actual_gain'])}")
+    if not items:
+        out.append("  No transfers that week.")
+    c = rv.get("captain") or {}
+    if c.get("yours"):
+        line = f"  Captain: you picked {s(c['yours'], 'bold')} ({c['yours_points']:.0f} pts)"
+        if c.get("tool") and c["tool"] != c["yours"] and c.get("tool_points") is not None:
+            line += f", the tool advised {c['tool']} ({c['tool_points']:.0f})"
+        if c.get("best") and c["best"] not in (c["yours"], c.get("tool")):
+            line += s(f"; best in your XI was {c['best']} ({c['best_points']:.0f})", "dim")
+        out.append(line + ".")
+    out.append(s("  Each figure is player bought minus player sold. Points from chances = goals and assists "
+                 "replaced by what the chances were worth (xG, xA). 'Bad luck' = the chances were there but "
+                 "weren't finished; 'right call, lost this week' = the data favoured the move but the other "
+                 "player got the better chances. Judge transfers over several weeks.", "dim"))
+    return out
+
+
 def render(report: dict, color: bool = False, teams: bool = False) -> str:
     s = Style(color)
 
@@ -55,6 +102,11 @@ def render(report: dict, color: bool = False, teams: bool = False) -> str:
     )
     if gws:
         out.append(s(f"Looking ahead at GW{gws[0]}–GW{gws[-1]} (model: {report.get('model', 'blend')}).", "dim"))
+
+    # ------------------------------------------------------------------ last gameweek
+    if report.get("last_gw"):
+        out.append(heading(f"How GW{report['last_gw']['gw']} went"))
+        out.extend(render_review(report["last_gw"], s))
 
     # ------------------------------------------------------------------ squad
     out.append(heading("Squad health"))
@@ -111,8 +163,19 @@ def render(report: dict, color: bool = False, teams: bool = False) -> str:
             out.append("")
             out.append(f"   Uses {pl['free_transfers_used']} free transfer(s), {cost}, "
                        f"£{pl['bank_after']:.1f}m left in the bank.")
+        elif pl.get("deferred"):
+            out.append(s("1. No transfers this week: wait (see below).", "bold", "bblue"))
         else:
             out.append(s("1. No transfers: save your free transfer.", "bold", "bblue"))
+        if pl.get("deferred"):
+            out.append("")
+            out.append(s(f"   ⏳ Good move, but make it after GW{pl['gw']}:", "bold", "byellow"))
+            for tr, why in zip(pl["deferred"], pl.get("timing") or []):
+                out.append(f"   {s('OUT', 'bred', 'bold')} {s(tr['out'], 'bold')} ({tr['out_team']})  {s('->', 'dim')}  "
+                           f"{s('IN', 'bgreen', 'bold')} {s(tr['into'], 'bold')} ({tr['into_team']})")
+                out.append(f"      {s(why, 'dim')}")
+            out.append(s("      The tool remembers this and will check it again next week.", "dim"))
+            out.append("")
 
         out.append(s(f"2. Start this XI ({pl['formation']}):", "bold", "bblue"))
         by_pos: dict = {}

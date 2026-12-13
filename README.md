@@ -195,6 +195,13 @@ That's it. The first run takes a few seconds while it downloads your season. Aft
 | `--out "Rogers"` | Players you've heard will miss next gameweek. Add the club if a name is shared: `--out "Barnes:NEW"` |
 | `--fresh` | Ignore the plan saved by your last run and plan from scratch |
 
+Two more commands:
+
+| Command | What it does |
+|---|---|
+| `fpl-coach review 8863604` | How the last finished gameweek's decisions turned out (`--gw 15` for another week) |
+| `fpl-coach history 8863604` | Every plan the tool has given you, with times, captains and any change of mind (`--last 20`) |
+
 Examples:
 
 ```bash
@@ -313,6 +320,31 @@ fpl-coach remembers the plan it gave you last time, on your own computer only (`
 
 Transfers you've already made are recognised, and a saved plan that's no longer possible (a player sold, injured or unaffordable) is explained and replaced.
 
+### Transfer timing: now, or after this gameweek?
+
+A transfer can be right and still badly timed: if the player you're selling has the better fixture *this* week, it can pay to wait. For every suggested transfer the tool compares making it now with making it next week. It counts the free transfer you'd roll, any hit you'd avoid, and the risk of a price change. It postpones the move only when waiting is at least 0.5 points better, so moves never get postponed forever:
+
+```
+⏳ Good move, but make it after GW15:
+   OUT Jackson (AVL)  ->  IN Calvert-Lewin (LEE)
+      Wait with Jackson → Calvert-Lewin until after GW15: Jackson has the better GW15 (cov(2): 4.6 vs 3.3 projected).
+      It's still the right move for GW16 onwards.
+```
+
+The postponed move is remembered and checked again next week. In a replay of 2026/27 GW5–14 it fired rarely: 51 of about 26,000 good-on-paper transfers, saving a little each time. It's a safety net, not a big source of points.
+
+### Weekly review: was it the decision or the luck?
+
+At the top of each report (and with `fpl-coach review`), the last finished gameweek is reviewed. Each transfer is judged on three numbers, each "player bought minus player sold":
+
+| Number | Meaning |
+|---|---|
+| Projected | What the tool expected before the deadline (from the plan log) |
+| Points from chances | Real points with goals and assists replaced by the xG and xA of the chances |
+| Actual | Real points |
+
+Lost on points but not on chances means **good decision, bad luck**: the chances were there but weren't finished. Lost on both while the projection favoured the move means **right call, lost this week**: the other player genuinely got better chances, which the data didn't predict. Lost on both with a poor projection means **missed**. Every run is also saved in a plan log on your computer (`~/.cache/fpl-coach/plans/`), so you can always trace why advice changed.
+
 ### Captain: stats vs form, tested
 
 Projections blend underlying stats (60%) with recent form (40%). We replayed 2026/27 GW4–13 using only the data available before each week, and checked which mix best predicted the points players actually scored (1,574 player-gameweeks):
@@ -358,6 +390,7 @@ FPL switches off its API while it updates between gameweeks. Try again in an hou
 - [x] Team-of-the-Week pattern learning (self-validating), team styles, player roles
 - [x] How teams play: control, deep defending, shots allowed, chance channels, player shares, matchup reasons (self-validating)
 - [x] Plan memory (no flip-flopping), your own team news (`--doubt`, `--out`), captain stats-vs-form view
+- [x] Transfer timing check, plan log (`history`), weekly decision review (`review`)
 - [ ] Free lineup-prediction model trained on FPL start/minutes history, scored every gameweek
 - [ ] Show the full Wildcard / Free Hit squad, not just its value
 - [ ] Chip planning that combines chips (e.g. Wildcard → Bench Boost)
@@ -391,7 +424,8 @@ The project is small on purpose:
 | `fpl_coach/research.py` | Every extra piece of evidence: team strength, recent form, set pieces, bans, prices |
 | `fpl_coach/target.py` | The points-target simulator and the budget ceiling |
 | `fpl_coach/patterns.py` | Team-of-the-Week pattern learning and validation, team styles, player roles |
-| `fpl_coach/memory.py` | Saves the last plan on your computer so the next run only changes it for a clear gain |
+| `fpl_coach/memory.py` | Saves the last plan and a log of every run on your computer |
+| `fpl_coach/review.py` | Weekly decision review: projected vs chances vs actual points |
 | `fpl_coach/tactics.py` | How teams play (control, deep defending, shots allowed, chance channels), player shares, matchup reasons and the significance test for style factors |
 | `fpl_coach/coach.py` | Glues them together into one report |
 | `fpl_coach/report.py` · `style.py` · `cli.py` | Terminal output, colours and command-line options |

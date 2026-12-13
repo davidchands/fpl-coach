@@ -33,8 +33,22 @@ def load(cache_dir: Path | str | None, team_id: int) -> dict | None:
     return data
 
 
+def prior_for(saved: dict | None, gw: int) -> list[tuple[int, int]] | None:
+    """The transfers your last run planned for gameweek `gw` (None if it planned nothing for it)."""
+    if not saved:
+        return None
+    if saved.get("gw") == gw:
+        return [tuple(m) for m in saved.get("transfers", [])]
+    later = saved.get("next") or {}
+    if later.get("gw") == gw:
+        return [tuple(m) for m in later.get("transfers", [])]
+    return None
+
+
 def save(cache_dir: Path | str | None, team_id: int, gw: int, moves: list[tuple[int, int]],
-         chips: dict[str, int]) -> None:
+         chips: dict[str, int], later: list[tuple[int, int]] | None = None) -> None:
+    """moves: the full plan for `gw` (including moves postponed by the timing check);
+    later: the postponed moves, remembered as the plan for gw + 1."""
     if not cache_dir:
         return
     path = plan_path(cache_dir, team_id)
@@ -45,6 +59,8 @@ def save(cache_dir: Path | str | None, team_id: int, gw: int, moves: list[tuple[
         "chips": {c: int(g) for c, g in chips.items() if g},
         "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
+    if later:
+        data["next"] = {"gw": gw + 1, "transfers": [[int(o), int(i)] for o, i in later]}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
@@ -52,3 +68,45 @@ def save(cache_dir: Path | str | None, team_id: int, gw: int, moves: list[tuple[
         os.replace(tmp, path)
     except OSError:
         pass  # memory is a convenience: never fail a run because it can't be written
+
+
+# ---------------------------------------------------------------------------
+# Plan log: every run's advice, so any change of mind can be traced later
+# ---------------------------------------------------------------------------
+LOG_KEEP = 500  # newest entries kept per team
+
+
+def log_path(cache_dir: Path | str, team_id: int) -> Path:
+    return Path(cache_dir) / "plans" / f"{int(team_id)}.log.jsonl"
+
+
+def log_run(cache_dir: Path | str | None, team_id: int, entry: dict) -> None:
+    if not cache_dir:
+        return
+    path = log_path(cache_dir, team_id)
+    entry = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), **entry}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = path.read_text().splitlines() if path.exists() else []
+        lines.append(json.dumps(entry, ensure_ascii=False))
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text("\n".join(lines[-LOG_KEEP:]) + "\n")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def read_log(cache_dir: Path | str | None, team_id: int) -> list[dict]:
+    if not cache_dir:
+        return []
+    try:
+        lines = log_path(cache_dir, team_id).read_text().splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
