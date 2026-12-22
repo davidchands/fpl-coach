@@ -11,6 +11,7 @@
 
 <p align="center">
   <b>Type in your team ID and get a full report:</b> which transfers to make, who to start and captain, when to play each chip, and where you've been losing points.<br>
+  Built on real FPL data, including how each team plays, to find the players most likely to score.<br>
   No login. No password. No sign-up.
 </p>
 
@@ -19,6 +20,7 @@
 ## Contents
 
 - [What you get](#what-you-get)
+- [Getting better every week](#getting-better-every-week): plan memory, transfer timing, weekly review
 - [Quick start](#quick-start)
 - [Options](#options)
 - [How it works](#how-it-works)
@@ -147,6 +149,62 @@ Sources: [premierleague.com: chips in 2026/27](https://www.premierleague.com/en/
 </details>
 
 > Screenshots are from a real 2026/27 team after Gameweek 11, anonymised.
+
+---
+
+## Getting better every week
+
+These features keep the advice consistent and show you whether it's working.
+
+### Plans that don't flip-flop
+
+fpl-coach remembers the plan it gave you last time, on your own computer only (`~/.cache/fpl-coach/plans/`). On the next run it keeps that plan unless a new one is **at least 2 points better** over the coming weeks (3 points for chip timing). When it changes its mind it tells you why:
+
+```
+↻ Kept the plan from your last run (Rogers → Barnes). Today's best alternative (Palmer → Gibbs-White) is only +0.8 points better over the coming weeks, below the 2-point bar for changing plans.
+↻ Chip timing changed since your last run: Free Hit GW14 → Free Hit GW17 (+6.2 points better).
+```
+
+Transfers you've already made are recognised, and a saved plan that's no longer possible (a player sold, injured or unaffordable) is explained and replaced.
+
+### Transfer timing: now, or after this gameweek?
+
+A transfer can be right and still badly timed: if the player you're selling has the better fixture *this* week, it can pay to wait. For every suggested transfer the tool compares making it now with making it next week. It counts the free transfer you'd roll, any hit you'd avoid, and the risk of a price change. It postpones the move only when waiting is at least 0.5 points better, so moves never get postponed forever:
+
+```
+⏳ Good move, but make it after GW15:
+   OUT Jackson (AVL)  ->  IN Calvert-Lewin (LEE)
+      Wait with Jackson → Calvert-Lewin until after GW15: Jackson has the better GW15 (cov(2): 4.6 vs 3.3 projected).
+      It's still the right move for GW16 onwards.
+```
+
+The postponed move is remembered and checked again next week. In a replay of 2026/27 GW5–14 it fired rarely: 51 of about 26,000 good-on-paper transfers, saving a little each time. It's a safety net, not a big source of points.
+
+### Weekly review: was it the decision or the luck?
+
+At the top of each report (and with `fpl-coach review`), the last finished gameweek is reviewed. Each transfer is judged on three numbers, each "player bought minus player sold":
+
+| Number | Meaning |
+|---|---|
+| Projected | What the tool expected before the deadline (from the plan log) |
+| Points from chances | Real points with goals and assists replaced by the xG and xA of the chances |
+| Actual | Real points |
+
+Lost on points but not on chances means **good decision, bad luck**: the chances were there but weren't finished. Lost on both while the projection favoured the move means **right call, lost this week**: the other player genuinely got better chances, which the data didn't predict. Lost on both with a poor projection means **missed**. Every run is also saved in a plan log on your computer (`~/.cache/fpl-coach/plans/`), so you can always trace why advice changed.
+
+### Captain: stats vs form, tested
+
+Projections blend underlying stats (60%) with recent form (40%). We replayed 2026/27 GW4–13 using only the data available before each week, and checked which mix best predicted the points players actually scored (1,574 player-gameweeks):
+
+| Mix (stats / form) | Correlation with real points |
+|---|---|
+| 100 / 0 | 0.207 |
+| 80 / 20 | 0.222 |
+| **60 / 40 (used)** | **0.225** |
+| 40 / 60 | 0.222 |
+| 0 / 100 | 0.212 |
+
+When the stats-only and form-only views would pick different captains, the report shows both, so you can see the trade-off.
 
 ---
 
@@ -284,7 +342,7 @@ For the 166 players who have started at least 8 games this season, the underlyin
 It's a solid baseline, not a crystal ball:
 - It runs about **0.3 points high for midfielders and forwards**, because yellow cards and early substitutions aren't modelled yet.
 - It runs slightly **low for goalkeepers**, because penalty saves aren't modelled.
-- Fixture difficulty comes from FPL's own 1–5 ratings, not a proper team-strength model.
+- Team strength is measured from this season's xG (blended with FPL's 1–5 difficulty ratings), so early in a season it leans more on FPL's ratings.
 
 Use it as a second opinion, not a replacement for watching the games.
 
@@ -308,56 +366,6 @@ print("Captain:", plan["captain"], "| expected points:", plan["expected_points"]
 Or from the command line: `fpl-coach analyze 1234567 --json`.
 
 ---
-
-### Plans that don't flip-flop
-
-fpl-coach remembers the plan it gave you last time, on your own computer only (`~/.cache/fpl-coach/plans/`). On the next run it keeps that plan unless a new one is **at least 2 points better** over the coming weeks (3 points for chip timing). When it changes its mind it tells you why:
-
-```
-↻ Kept the plan from your last run (Rogers → Barnes). Today's best alternative (Palmer → Gibbs-White) is only +0.8 points better over the coming weeks, below the 2-point bar for changing plans.
-↻ Chip timing changed since your last run: Free Hit GW14 → Free Hit GW17 (+6.2 points better).
-```
-
-Transfers you've already made are recognised, and a saved plan that's no longer possible (a player sold, injured or unaffordable) is explained and replaced.
-
-### Transfer timing: now, or after this gameweek?
-
-A transfer can be right and still badly timed: if the player you're selling has the better fixture *this* week, it can pay to wait. For every suggested transfer the tool compares making it now with making it next week. It counts the free transfer you'd roll, any hit you'd avoid, and the risk of a price change. It postpones the move only when waiting is at least 0.5 points better, so moves never get postponed forever:
-
-```
-⏳ Good move, but make it after GW15:
-   OUT Jackson (AVL)  ->  IN Calvert-Lewin (LEE)
-      Wait with Jackson → Calvert-Lewin until after GW15: Jackson has the better GW15 (cov(2): 4.6 vs 3.3 projected).
-      It's still the right move for GW16 onwards.
-```
-
-The postponed move is remembered and checked again next week. In a replay of 2026/27 GW5–14 it fired rarely: 51 of about 26,000 good-on-paper transfers, saving a little each time. It's a safety net, not a big source of points.
-
-### Weekly review: was it the decision or the luck?
-
-At the top of each report (and with `fpl-coach review`), the last finished gameweek is reviewed. Each transfer is judged on three numbers, each "player bought minus player sold":
-
-| Number | Meaning |
-|---|---|
-| Projected | What the tool expected before the deadline (from the plan log) |
-| Points from chances | Real points with goals and assists replaced by the xG and xA of the chances |
-| Actual | Real points |
-
-Lost on points but not on chances means **good decision, bad luck**: the chances were there but weren't finished. Lost on both while the projection favoured the move means **right call, lost this week**: the other player genuinely got better chances, which the data didn't predict. Lost on both with a poor projection means **missed**. Every run is also saved in a plan log on your computer (`~/.cache/fpl-coach/plans/`), so you can always trace why advice changed.
-
-### Captain: stats vs form, tested
-
-Projections blend underlying stats (60%) with recent form (40%). We replayed 2026/27 GW4–13 using only the data available before each week, and checked which mix best predicted the points players actually scored (1,574 player-gameweeks):
-
-| Mix (stats / form) | Correlation with real points |
-|---|---|
-| 100 / 0 | 0.207 |
-| 80 / 20 | 0.222 |
-| **60 / 40 (used)** | **0.225** |
-| 40 / 60 | 0.222 |
-| 0 / 100 | 0.212 |
-
-When the stats-only and form-only views would pick different captains, the report shows both, so you can see the trade-off.
 
 ## FAQ
 
