@@ -156,6 +156,20 @@ Sources: [premierleague.com: chips in 2026/27](https://www.premierleague.com/en/
 
 These features keep the advice consistent and show you whether it's working.
 
+### Chip advice you can act on: `fpl-coach chips`
+
+The chip plan tells you *when*; `fpl-coach chips` tells you *what to do*:
+
+| Command | What you get |
+|---|---|
+| `fpl-coach chips 8863604` | Every chip you still have: which week each is worth most, and the best order to play them |
+| `--chip free-hit` | The best 15-player team for that gameweek within your budget, with captain, players in/out, and how much it beats your current team |
+| `--chip wildcard` | The best squad for the next 6 gameweeks, with week-by-week points against your current squad |
+| `--chip bench-boost` | Your bench's projected points each week, players who might not play, and transfers that make the boost stronger without hurting later weeks |
+| `--chip triple-captain` | The best player and week to triple (ranked on underlying stats), plus strong options you don't own |
+
+Add `--gw 18` to plan for a later week, `--budget 102.8` to set your exact Free Hit or Wildcard budget, and `--doubt`/`--out` for team news. If a Free Hit would only gain a few points, it says so: that usually means your team already suits the week and the chip is worth more later.
+
 ### Plans that don't flip-flop
 
 fpl-coach remembers the plan it gave you last time, on your own computer only (`~/.cache/fpl-coach/plans/`). On the next run it keeps that plan unless a new one is **at least 2 points better** over the coming weeks (3 points for chip timing). When it changes its mind it tells you why:
@@ -258,6 +272,7 @@ Two more commands:
 | Command | What it does |
 |---|---|
 | `fpl-coach review 8863604` | How the last finished gameweek's decisions turned out (`--gw 15` for another week) |
+| `fpl-coach chips 8863604` | Which chip to play and when; add `--chip free-hit`, `wildcard`, `bench-boost` or `triple-captain` for the team or transfers behind it (`--gw 18` for another week) |
 | `fpl-coach history 8863604` | Every plan the tool has given you, with times, captains and any change of mind (`--last 20`) |
 
 Examples:
@@ -399,6 +414,7 @@ FPL switches off its API while it updates between gameweeks. Try again in an hou
 - [x] How teams play: control, deep defending, shots allowed, chance channels, player shares, matchup reasons (self-validating)
 - [x] Plan memory (no flip-flopping), your own team news (`--doubt`, `--out`), captain stats-vs-form view
 - [x] Transfer timing check, plan log (`history`), weekly decision review (`review`)
+- [x] Chip advice (`chips`): best Free Hit and Wildcard teams, Bench Boost transfers, Triple Captain pick
 - [ ] Free lineup-prediction model trained on FPL start/minutes history, scored every gameweek
 - [ ] Show the full Wildcard / Free Hit squad, not just its value
 - [ ] Chip planning that combines chips (e.g. Wildcard → Bench Boost)
@@ -433,6 +449,7 @@ The project is small on purpose:
 | `fpl_coach/target.py` | The points-target simulator and the budget ceiling |
 | `fpl_coach/patterns.py` | Team-of-the-Week pattern learning and validation, team styles, player roles |
 | `fpl_coach/memory.py` | Saves the last plan and a log of every run on your computer |
+| `fpl_coach/chip_advice.py` | `fpl-coach chips`: the teams and transfers behind each chip |
 | `fpl_coach/review.py` | Weekly decision review: projected vs chances vs actual points |
 | `fpl_coach/tactics.py` | How teams play (control, deep defending, shots allowed, chance channels), player shares, matchup reasons and the significance test for style factors |
 | `fpl_coach/coach.py` | Glues them together into one report |

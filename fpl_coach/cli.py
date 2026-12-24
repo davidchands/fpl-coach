@@ -11,7 +11,8 @@ from . import __version__, memory
 from .analysis import Game
 from .api import FPLClient, FPLError
 from .coach import analyze_team
-from .report import render, render_review
+from .chip_advice import chip_advice
+from .report import render, render_chip_advice, render_review
 from .review import last_finished_gw, review_gameweek
 from .style import Style, should_color
 
@@ -53,6 +54,22 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Players you've heard will miss next gameweek, comma-separated")
     a.add_argument("--fresh", action="store_true",
                    help="Ignore the plan saved by your last run and plan from scratch")
+
+    ch = sub.add_parser("chips", help="What to do with each chip: the best Free Hit or Wildcard team, "
+                                      "Bench Boost transfers, Triple Captain pick")
+    ch.add_argument("team_id", type=int, help="Your team ID")
+    ch.add_argument("--chip", choices=["free-hit", "wildcard", "bench-boost", "triple-captain"],
+                    help="Show details for one chip (default: overview of all chips)")
+    ch.add_argument("--gw", type=int, help="Gameweek to plan the chip for (default: next gameweek)")
+    ch.add_argument("--budget", type=float, help="Your exact Free Hit/Wildcard budget in £m (default: current "
+                                                  "prices of your squad + bank)")
+    ch.add_argument("--doubt", metavar="NAMES", default="", help="Players you've heard are doubtful next gameweek")
+    ch.add_argument("--out", metavar="NAMES", default="", help="Players you've heard will miss next gameweek")
+    ch.add_argument("--json", action="store_true", help="Print the result as JSON")
+    ch.add_argument("--no-cache", action="store_true", help="Always fetch fresh data")
+    cc = ch.add_mutually_exclusive_group()
+    cc.add_argument("--color", "--colour", dest="color", action="store_true", default=None)
+    cc.add_argument("--no-color", "--no-colour", dest="color", action="store_false")
 
     for name, helptext in (("history", "Every plan the tool has given you (saved on this computer)"),
                            ("review", "How a finished gameweek's decisions turned out")):
@@ -112,6 +129,19 @@ def _review(client, args) -> int:
 def main(argv: list[str] | None = None, client: FPLClient | None = None) -> int:
     args = build_parser().parse_args(argv)
     client = client or FPLClient(use_cache=not getattr(args, "no_cache", False))
+    if args.command == "chips":
+        try:
+            result = chip_advice(client, args.team_id, chip=args.chip, gw=args.gw, budget=args.budget,
+                                 doubt=[n for n in args.doubt.split(",") if n.strip()],
+                                 out=[n for n in args.out.split(",") if n.strip()])
+        except FPLError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(result, indent=2, default=str))
+        else:
+            print(render_chip_advice(result, color=should_color(sys.stdout, args.color)))
+        return 0
     if args.command in ("history", "review"):
         try:
             return _history(client, args) if args.command == "history" else _review(client, args)

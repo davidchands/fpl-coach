@@ -42,6 +42,147 @@ WHO = {"you": "You made", "both": "You and the tool made", "tool only": "The too
        "tool said wait": "The tool said to wait with"}
 
 
+def render_chip_plan(cp: dict, s: Style = _plain) -> list[str]:
+    """Lines for the chip plan (used by `analyze` and `chips`)."""
+    out: list[str] = []
+
+    def bullet(text: str, mark: str = "*", colour: str = "dim") -> str:
+        return f"  {s(mark, colour)} {text}"
+
+    out.append(s(cp["this_week"], "bold", "bgreen" if cp["this_week"].startswith("Play") else "white"))
+    if cp["advice"]:
+        rows = []
+        for a in cp["advice"]:
+            when = f"GW{a['gw']}" if a["gw"] else "hold"
+            rows.append([s(a["label"], "bold"),
+                         s(when, "bgreen", "bold") + (s("  <- this week", "bgreen") if a["play_now"] else ""),
+                         s.signed(a["expected_gain"]), s(f"after GW{a['window_end']}", "dim")])
+        out.append(table(["Chip", "Play in", "xPts gain", "Expires"], rows, "llrl", s))
+        for a in cp["advice"]:
+            out.append(bullet(f"{s(a['label'], 'bold')}: {a['why']}."))
+    if cp["weekly"]:
+        keys = ["bboost", "3xc"] + [k for k in ("freehit", "wildcard") if any(k in r for r in cp["weekly"])]
+        names = {"bboost": "Bench Boost", "3xc": "Triple Captain", "freehit": "Free Hit", "wildcard": "Wildcard"}
+        chosen = {a["chip"]: a["gw"] for a in cp["advice"]}
+        rows = []
+        for r in cp["weekly"]:
+            row = [s(f"GW{r['gw']}", "dim"), f"{r['your_xi']:.1f}"]
+            for k in keys:
+                v = r.get(k, 0.0)
+                cell = f"+{v:.1f}" + (f" {r.get('3xc_player', '')}" if k == "3xc" else "")
+                row.append(s(cell + " <", "bgreen", "bold") if chosen.get(k) == r["gw"] else cell)
+            rows.append(row)
+        out.append("")
+        out.append(s("Expected gain from each chip, week by week ", "bold")
+                   + s("(", "dim") + s("< = chosen week", "bgreen", "bold") + s("):", "dim"))
+        out.append(table(["GW", "Your XI"] + [names[k] for k in keys], rows, "lr" + "r" * len(keys), s))
+    for gw, teams in cp["doubles"].items():
+        out.append(s(f"Double GW{gw}: ", "bgreen", "bold") + ", ".join(teams))
+    for gw, teams in cp["blanks"].items():
+        out.append(s(f"Blank GW{gw}: ", "bred", "bold") + ", ".join(teams))
+    for n in cp["notes"]:
+        out.append(bullet(s(n, "dim")))
+    return out
+
+
+def _squad_table(lineup: dict, s: Style) -> str:
+    rows = []
+    for tag, group in (("", lineup["starting"]), ("bench", lineup["bench"])):
+        for p in group:
+            name = p["name"] + (" (C)" if p["name"] == lineup["captain"] and not tag else "")
+            rows.append([p["pos"], s(name, "bold") if not tag else s(name, "dim"), p["team"], f"{p['price']:.1f}",
+                         s.fixtures(p["fixture"]),
+                         f"{p['points']:.1f}", s(tag, "dim")])
+    return table(["Pos", "Player", "Club", "£m", "Fixture", "xPts", ""], rows, "lllrlrl", s)
+
+
+def render_chip_advice(r: dict, color: bool = False) -> str:
+    """Screen output for `fpl-coach chips`."""
+    s = Style(color)
+    out = []
+
+    def heading(text: str) -> None:
+        out.append(f"\n{s(text, 'bold', 'bcyan')}\n{s('=' * len(text), 'dim')}")
+
+    if "overview" in r:
+        heading(f"Chip plan for {r.get('team') or 'your team'}")
+        out.extend(render_chip_plan({**r["overview"], "this_week": _this_week(r["overview"]), "doubles": {},
+                                     "blanks": {}}, s))
+        out.append("")
+        out.append(s("Details for one chip: --chip free-hit | wildcard | bench-boost | triple-captain "
+                     "(add --gw N for another week).", "dim"))
+        return "\n".join(out).strip("\n")
+    if r.get("unavailable"):
+        return r["unavailable"]
+    chip, gw = r["chip"], r["gw"]
+    heading(f"{chip} for GW{gw}" + (f" (playable GW{r['window'][0]}–{r['window'][1]})" if r.get("window") else ""))
+    cur = r["current"]
+    if "squad" in r:
+        sq = r["squad"]
+        if chip == "Wildcard":
+            out.append(f"Best squad for GW{r['per_week'][0]['gw']}–{r['per_week'][-1]['gw']} "
+                       f"(£{r['cost']:.1f}m of £{r['budget']:.1f}m): {s.signed(r['gain'])} points over those weeks "
+                       "compared with your current squad.")
+        else:
+            fh_points = s(f"{sq['points']:.1f}", "bold")
+            out.append(f"Best one-week team (£{r['cost']:.1f}m of £{r['budget']:.1f}m): {fh_points} "
+                       f"projected points vs {cur['points']:.1f} for your team ({s.signed(r['gain'])}).")
+        out.append(f"Formation {sq['formation']}, captain {s(sq['captain'], 'bold')}.")
+        out.append(_squad_table(sq, s))
+        ch = r["changes"]
+        out.append(f"Keeps {ch['kept']} of your 15. "
+                   + (s("In: ", "bgreen", "bold") + ", ".join(ch["in"]) if ch["in"] else "No changes needed."))
+        if ch["out"]:
+            out.append(s("Out: ", "bred", "bold") + ", ".join(ch["out"]))
+        if chip == "Wildcard":
+            out.append(table(["GW", "Your squad", "Wildcard squad"],
+                             [[f"GW{w['gw']}", f"{w['current']:.1f}", f"{w['wildcard']:.1f}"] for w in r["per_week"]],
+                             "lrr", s))
+        if chip == "Free Hit" and r["gain"] < 5:
+            out.append(s(f"Only {r['gain']:+.1f} points: your team already suits GW{gw}. A Free Hit is worth most "
+                         "when several of your players blank, are injured or face hard fixtures.", "byellow"))
+        out.append(s("Budget uses current prices; FPL may sell your players for slightly less. Use --budget to set "
+                     "your exact Free Hit/Wildcard budget.", "dim"))
+    elif chip == "Bench Boost":
+        bench_points = s(f"{cur['bench_points']:.1f}", "bold")
+        out.append(f"Your bench is projected {bench_points} points in GW{gw}:")
+        out.append(_squad_table({**cur, "starting": [], "captain": ""}, s))
+        out.append(table(["GW", "Bench points"], [[f"GW{w['gw']}", f"{w['bench_points']:.1f}"] for w in r["by_week"]],
+                         "lr", s))
+        for risk in r["risks"]:
+            out.append(s("⚠ " + risk, "byellow"))
+        if r["transfers"]:
+            out.append(s("Transfers that make the Bench Boost stronger (and don't hurt later weeks):", "bold"))
+            out.append(table(["Out", "In", "Fixture", f"GW{gw} gain", "Next weeks"],
+                             [[t["out"], t["in"], t["fixture"], s.signed(t["bench_boost_gain"]),
+                               s.signed(t["next_weeks"])] for t in r["transfers"]], "lllrr", s))
+        else:
+            out.append("No single transfer clearly improves it.")
+    elif chip == "Triple Captain":
+        best = r.get("best")
+        if best:
+            top = best["options"][0]
+            extra = s(f"+{top['points']:.1f}", "bgreen", "bold")
+            out.append(f"Best: {s(top['name'], 'bold')} in GW{best['gw']} ({top['fixture']}), {extra} extra points.")
+        out.append(table(["GW", "Your best options (extra points from the chip)"],
+                         [[f"GW{w['gw']}", ", ".join(f"{o['name']} {o['fixture']} +{o['points']:.1f}"
+                                                   for o in w["options"])] for w in r["by_week"]], "ll", s))
+        if r.get("not_owned"):
+            out.append(s(f"Not in your team but strong for GW{gw}: ", "dim")
+                       + ", ".join(f"{o['name']} ({o['team']}, £{o['price']:.1f}m) +{o['points']:.1f}"
+                                   for o in r["not_owned"]))
+        out.append(s("Ranked on underlying stats (xG/xA), which predicts big hauls better than short hot streaks.",
+                     "dim"))
+    for n in r.get("notes", []):
+        out.append(s("* " + n, "dim"))
+    return "\n".join(out).strip("\n")
+
+
+def _this_week(ov: dict) -> str:
+    now = [a for a in ov["advice"] if a.get("play_now")]
+    return f"Play {now[0]['label']} this week." if now else "No chip this week."
+
+
 def render_review(rv: dict, s: Style = _plain) -> list[str]:
     """Lines for 'how last gameweek's decisions turned out'."""
     out = []
@@ -335,39 +476,9 @@ def render(report: dict, color: bool = False, teams: bool = False) -> str:
     cp = report.get("chip_plan")
     out.append(heading("Chip plan"))
     if cp:
-        out.append(s(cp["this_week"], "bold", "bgreen" if cp["this_week"].startswith("Play") else "white"))
-        if cp["advice"]:
-            rows = []
-            for a in cp["advice"]:
-                when = f"GW{a['gw']}" if a["gw"] else "hold"
-                rows.append([s(a["label"], "bold"),
-                             s(when, "bgreen", "bold") + (s("  <- this week", "bgreen") if a["play_now"] else ""),
-                             s.signed(a["expected_gain"]), s(f"after GW{a['window_end']}", "dim")])
-            out.append(table(["Chip", "Play in", "xPts gain", "Expires"], rows, "llrl", s))
-            for a in cp["advice"]:
-                out.append(bullet(f"{s(a['label'], 'bold')}: {a['why']}."))
-        if cp["weekly"]:
-            keys = ["bboost", "3xc"] + [k for k in ("freehit", "wildcard") if any(k in r for r in cp["weekly"])]
-            names = {"bboost": "Bench Boost", "3xc": "Triple Captain", "freehit": "Free Hit", "wildcard": "Wildcard"}
-            chosen = {a["chip"]: a["gw"] for a in cp["advice"]}
-            rows = []
-            for r in cp["weekly"]:
-                row = [s(f"GW{r['gw']}", "dim"), f"{r['your_xi']:.1f}"]
-                for k in keys:
-                    v = r.get(k, 0.0)
-                    cell = f"+{v:.1f}" + (f" {r.get('3xc_player', '')}" if k == "3xc" else "")
-                    row.append(s(cell + " <", "bgreen", "bold") if chosen.get(k) == r["gw"] else cell)
-                rows.append(row)
-            out.append("")
-            out.append(s("Expected gain from each chip, week by week ", "bold")
-                       + s("(", "dim") + s("< = chosen week", "bgreen", "bold") + s("):", "dim"))
-            out.append(table(["GW", "Your XI"] + [names[k] for k in keys], rows, "lr" + "r" * len(keys), s))
-        for gw, teams in cp["doubles"].items():
-            out.append(s(f"Double GW{gw}: ", "bgreen", "bold") + ", ".join(teams))
-        for gw, teams in cp["blanks"].items():
-            out.append(s(f"Blank GW{gw}: ", "bred", "bold") + ", ".join(teams))
-        for n in cp["notes"]:
-            out.append(bullet(s(n, "dim")))
+        out.extend(render_chip_plan(cp, s))
+        out.append(s("For the team or transfers behind a chip: fpl-coach chips <team id> --chip free-hit "
+                     "(or wildcard, bench-boost, triple-captain).", "dim"))
 
     # ----------------------------------------------------------------- review
     rv = report.get("review")

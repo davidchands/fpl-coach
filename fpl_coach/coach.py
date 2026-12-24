@@ -7,7 +7,7 @@ JSON output, a web app or an MCP server.
 from __future__ import annotations
 
 import unicodedata
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 
 from .analysis import (
     Game,
@@ -46,51 +46,12 @@ def analyze_team(
 ) -> dict:
     """doubt / out: player names you've heard are doubtful (50% to play) or out, next gameweek only.
     fresh: ignore the plan saved by your last run. remember: save this run's plan for next time."""
-    bootstrap = client.bootstrap()
-    fixtures = client.fixtures()
-    finished = [e["id"] for e in bootstrap["events"] if e.get("finished")]
-    live_all = {}
-    for g in finished:  # finished gameweeks are cached for a week, so this is cheap after the first run
-        try:
-            live_all[g] = client.live(g, finished=True)
-        except FPLError:
-            pass
-    recent_live = {g: live_all[g] for g in finished[-R.RECENT_GWS:] if g in live_all}
-    by_id = {p["id"]: p for p in bootstrap["elements"]}
-    pats = Patterns(by_id, fixtures, live_all) if live_all else None
-    tac = Tactics(by_id, fixtures, live_all) if live_all else None
-    game = Game(bootstrap, fixtures, model=model, recent=R.recent_form(recent_live), patterns=pats, tactics=tac)
-    if game.current_gw == 0:
-        raise FPLError("The season hasn't started yet, so there are no picks to analyse.")
-
-    entry = client.entry(team_id)
-    history = client.history(team_id)
+    ctx = load_team(client, team_id, model=model, bank=bank, free_transfers=free_transfers, doubt=doubt, out=out)
+    fixtures = ctx.fixtures
+    pats, tac, game = ctx.patterns, ctx.tactics, ctx.game
+    entry, history, picks, notes = ctx.entry, ctx.history, ctx.picks, ctx.notes
+    bank, free_transfers, squad_ids, marked = ctx.bank, ctx.free_transfers, ctx.squad_ids, ctx.marked
     gw = game.current_gw
-    picks = client.picks(team_id, gw)
-    notes = []
-
-    # After a Free Hit the squad reverts to the one from the week before.
-    if picks.get("active_chip") == "freehit" and gw > 1:
-        picks = client.picks(team_id, gw - 1, finished=True)
-        notes.append(f"You played Free Hit in GW{gw}, so your squad from GW{gw - 1} is used.")
-
-    if bank is None:
-        bank = (picks.get("entry_history", {}).get("bank") or entry.get("last_deadline_bank") or 0) / 10
-    if free_transfers is None:
-        free_transfers = estimate_free_transfers(history, gw)
-        notes.append("Free transfers are estimated from your history; pass --free-transfers to set them.")
-    notes.append("Sell prices use current prices; your real sell price can be lower after price rises.")
-
-    squad_ids = [p["element"] for p in picks["picks"]]
-    marked = {}
-    for names, chance_, label in ((doubt, DOUBT_CHANCE, "doubtful"), (out, 0.0, "out")):
-        for pid in resolve_players(game, names or [], squad_ids):
-            game.overrides[pid] = chance_
-            marked[pid] = label
-    if marked:
-        notes.append("Your team news for GW{}: ".format(game.next_gw) + ", ".join(
-            f"{game.players[pid]['web_name']} {label}" for pid, label in marked.items())
-            + f" (doubtful = {DOUBT_CHANCE:.0%} chance of playing; applies to next gameweek only).")
 
     gws = game.upcoming_gws(horizon)
     rows = squad_health(game, picks["picks"], gws)
@@ -219,3 +180,74 @@ def _logged(t) -> dict:
     week = t.weekly[0] if t.weekly else {}
     return {"out": t.out, "in": t.into, "out_id": t.out_id, "in_id": t.in_id,
             "proj_out": week.get("out"), "proj_in": week.get("in")}
+
+
+@dataclass
+class TeamContext:
+    """Everything loaded for one team: shared by `analyze` and `chips`."""
+    bootstrap: dict
+    fixtures: list
+    live_all: dict
+    patterns: object
+    tactics: object
+    game: Game
+    entry: dict
+    history: dict
+    picks: dict
+    bank: float
+    free_transfers: int
+    squad_ids: list
+    marked: dict = field(default_factory=dict)
+    notes: list = field(default_factory=list)
+
+
+def load_team(client: FPLClient, team_id: int, model: str = "blend", bank: float | None = None,
+              free_transfers: int | None = None, doubt: list[str] | None = None,
+              out: list[str] | None = None) -> TeamContext:
+    bootstrap = client.bootstrap()
+    fixtures = client.fixtures()
+    finished = [e["id"] for e in bootstrap["events"] if e.get("finished")]
+    live_all = {}
+    for g in finished:  # finished gameweeks are cached for a week, so this is cheap after the first run
+        try:
+            live_all[g] = client.live(g, finished=True)
+        except FPLError:
+            pass
+    recent_live = {g: live_all[g] for g in finished[-R.RECENT_GWS:] if g in live_all}
+    by_id = {p["id"]: p for p in bootstrap["elements"]}
+    pats = Patterns(by_id, fixtures, live_all) if live_all else None
+    tac = Tactics(by_id, fixtures, live_all) if live_all else None
+    game = Game(bootstrap, fixtures, model=model, recent=R.recent_form(recent_live), patterns=pats, tactics=tac)
+    if game.current_gw == 0:
+        raise FPLError("The season hasn't started yet, so there are no picks to analyse.")
+
+    entry = client.entry(team_id)
+    history = client.history(team_id)
+    gw = game.current_gw
+    picks = client.picks(team_id, gw)
+    notes = []
+
+    # After a Free Hit the squad reverts to the one from the week before.
+    if picks.get("active_chip") == "freehit" and gw > 1:
+        picks = client.picks(team_id, gw - 1, finished=True)
+        notes.append(f"You played Free Hit in GW{gw}, so your squad from GW{gw - 1} is used.")
+
+    if bank is None:
+        bank = (picks.get("entry_history", {}).get("bank") or entry.get("last_deadline_bank") or 0) / 10
+    if free_transfers is None:
+        free_transfers = estimate_free_transfers(history, gw)
+        notes.append("Free transfers are estimated from your history; pass --free-transfers to set them.")
+    notes.append("Sell prices use current prices; your real sell price can be lower after price rises.")
+
+    squad_ids = [p["element"] for p in picks["picks"]]
+    marked = {}
+    for names, chance_, label in ((doubt, DOUBT_CHANCE, "doubtful"), (out, 0.0, "out")):
+        for pid in resolve_players(game, names or [], squad_ids):
+            game.overrides[pid] = chance_
+            marked[pid] = label
+    if marked:
+        notes.append("Your team news for GW{}: ".format(game.next_gw) + ", ".join(
+            f"{game.players[pid]['web_name']} {label}" for pid, label in marked.items())
+            + f" (doubtful = {DOUBT_CHANCE:.0%} chance of playing; applies to next gameweek only).")
+    return TeamContext(bootstrap, fixtures, live_all, pats, tac, game, entry, history, picks, bank,
+                       free_transfers, squad_ids, marked, notes)
