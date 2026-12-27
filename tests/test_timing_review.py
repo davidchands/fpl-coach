@@ -102,6 +102,19 @@ def test_every_run_is_logged_and_history_shows_it(tmp_path, capsys):
     assert "captain" in text and "GW" in text and "--doubt" in text
 
 
+def test_history_shows_every_option_that_was_not_the_default(tmp_path, capsys):
+    client = FakeClient()
+    client.cache_dir = tmp_path
+    defaults = {"doubt": [], "out": [], "target": None, "max_hits": 1, "fresh": False, "horizon": 5, "model": "blend"}
+    memory.log_run(tmp_path, 123, {"gw": 1, "options": defaults})
+    assert main(["history", "123", "--no-color"], client=client) == 0
+    assert "options:" not in capsys.readouterr().out
+    memory.log_run(tmp_path, 123, {"gw": 2, "options": {**defaults, "out": ["Saka", "Rice"], "max_hits": 0,
+                                                        "fresh": True, "horizon": 1}})
+    assert main(["history", "123", "--no-color"], client=client) == 0
+    assert "options: --out Saka,Rice --max-hits 0 --fresh --horizon 1" in capsys.readouterr().out
+
+
 def test_history_without_saved_plans(tmp_path, capsys):
     client = FakeClient()
     client.cache_dir = tmp_path

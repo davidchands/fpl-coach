@@ -85,6 +85,20 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+DEFAULT_OPTIONS = {"max_hits": 1, "horizon": 5, "model": "blend"}
+
+
+def _used_options(opts: dict) -> list[str]:
+    """The options of a saved run that differed from the defaults, as they'd be typed."""
+    used = []
+    for k, v in opts.items():
+        if v is None or v is False or v == [] or (k in DEFAULT_OPTIONS and v == DEFAULT_OPTIONS[k]):
+            continue
+        flag = f"--{k.replace('_', '-')}"
+        used.append(flag if v is True else f"{flag} {','.join(v) if isinstance(v, list) else v}")
+    return used
+
+
 def _history(client, args) -> int:
     s = Style(should_color(sys.stdout, args.color))
     entries = memory.read_log(getattr(client, "cache_dir", None), args.team_id)
@@ -104,9 +118,7 @@ def _history(client, args) -> int:
         print(f"    captain {e.get('captain')}, vice {e.get('vice')}, expected {e.get('expected_points')}")
         for line in e.get("stability", []):
             print(s("    ↻ " + line, "bcyan"))
-        opts = e.get("options") or {}
-        used = [f"--{k.replace('_', '-')} {v if not isinstance(v, list) else ','.join(v)}"
-                for k, v in opts.items() if v not in (None, False, [], 5, 1, "blend")]
+        used = _used_options(e.get("options") or {})
         if used:
             print(s("    options: " + " ".join(used), "dim"))
     return 0
