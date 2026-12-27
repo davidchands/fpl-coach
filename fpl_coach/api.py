@@ -7,6 +7,7 @@ The API is unofficial and undocumented, so field names can change between season
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import time
@@ -75,8 +76,13 @@ class FPLClient:
                     "updates between gameweeks; try again later."
                 ) from e
             raise FPLError(f"FPL API returned HTTP {e.code} for {path}") from e
-        except (urllib.error.URLError, TimeoutError) as e:
+        except (OSError, http.client.HTTPException) as e:  # URLError, timeouts and dropped connections
             raise FPLError(f"Could not reach the FPL API: {e}") from e
+        except ValueError as e:  # a web page instead of data, e.g. a maintenance notice
+            raise FPLError(
+                f"The FPL API sent something that isn't valid data for {path}. "
+                "It may be updating; try again later."
+            ) from e
 
         if self.use_cache:
             try:
