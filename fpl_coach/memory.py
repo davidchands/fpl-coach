@@ -80,6 +80,12 @@ def log_path(cache_dir: Path | str, team_id: int) -> Path:
     return Path(cache_dir) / "plans" / f"{int(team_id)}.log.jsonl"
 
 
+def _read_lines(path: Path) -> list[str]:
+    """The log holds names like Šeško as they are, so always use UTF-8, whatever the system default
+    (Windows' can't store them). Lines saved in another encoding keep everything but those letters."""
+    return path.read_text(encoding="utf-8", errors="replace").splitlines()
+
+
 def log_run(cache_dir: Path | str | None, team_id: int, entry: dict) -> None:
     if not cache_dir:
         return
@@ -87,10 +93,10 @@ def log_run(cache_dir: Path | str | None, team_id: int, entry: dict) -> None:
     entry = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), **entry}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        lines = path.read_text().splitlines() if path.exists() else []
+        lines = _read_lines(path) if path.exists() else []
         lines.append(json.dumps(entry, ensure_ascii=False))
         tmp = path.with_suffix(".tmp")
-        tmp.write_text("\n".join(lines[-LOG_KEEP:]) + "\n")
+        tmp.write_text("\n".join(lines[-LOG_KEEP:]) + "\n", encoding="utf-8")
         os.replace(tmp, path)
     except OSError:
         pass
@@ -100,7 +106,7 @@ def read_log(cache_dir: Path | str | None, team_id: int) -> list[dict]:
     if not cache_dir:
         return []
     try:
-        lines = log_path(cache_dir, team_id).read_text().splitlines()
+        lines = _read_lines(log_path(cache_dir, team_id))
     except OSError:
         return []
     out = []

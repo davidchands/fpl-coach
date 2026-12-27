@@ -1,6 +1,9 @@
 """Tests for v0.9: transfer timing check, plan log, history command and the weekly review."""
 
 import json
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -111,6 +114,16 @@ def test_log_is_capped(tmp_path, monkeypatch):
     for k in range(5):
         memory.log_run(tmp_path, 1, {"gw": k})
     assert [e["gw"] for e in memory.read_log(tmp_path, 1)] == [2, 3, 4]
+
+
+def test_log_keeps_accented_names_whatever_the_system_encoding(tmp_path):
+    code = ("import sys; from fpl_coach import memory; d = sys.argv[1]; "
+            "memory.log_run(d, 1, {'captain': '\\u0160e\\u0161ko'}); "
+            "assert memory.read_log(d, 1)[0]['captain'] == '\\u0160e\\u0161ko'")
+    env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}  # ASCII by default
+    subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, env=env)
+    memory.log_path(tmp_path, 1).write_bytes('{"captain": "Mbeumo"}\n{"captain": "Gu\u00e9hi"}\n'.encode("cp1252"))
+    assert [e["captain"] for e in memory.read_log(tmp_path, 1)] == ["Mbeumo", "Gu\ufffdhi"]
 
 
 # --------------------------------------------------------------------------- weekly review
