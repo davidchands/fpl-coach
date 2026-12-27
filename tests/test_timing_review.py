@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from fpl_coach import analysis as A
 from fpl_coach import memory
 from fpl_coach import planner as PL
@@ -150,6 +152,25 @@ def test_review_separates_luck_from_judgement():
     assert t["expected_gain"] == 1.4
     assert t["verdict"] == "good decision, bad luck"
     assert rv["had_advice"]
+
+
+@pytest.mark.parametrize("event, final", [
+    ({"finished": True, "data_checked": True}, True),
+    ({"finished": True, "data_checked": False}, False),   # bonus points not confirmed yet
+    ({"finished": False, "data_checked": False}, False),
+])
+def test_review_only_treats_confirmed_gameweeks_as_final(event, final):
+    client = FakeClient()
+    game = A.Game(client.bootstrap(), client.fixtures())
+    gw = game.current_gw
+    next(e for e in game.events if e["id"] == gw).update(event)
+    asked = []
+    live, picks = client.live, client.picks
+    client.live = lambda g, finished=False: asked.append(finished) or live(g)
+    client.picks = lambda t, g, finished=False: asked.append(finished) or picks(t, g)
+    client.transfers = lambda team_id: []
+    review_gameweek(client, game, 123, gw, [])
+    assert asked == [final, final]
 
 
 def test_review_appears_in_the_report_and_never_breaks_it():

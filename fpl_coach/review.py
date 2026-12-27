@@ -106,16 +106,20 @@ def _judge(pts: _Points, game: Game, o: int, i: int, who: str, expected: float |
 
 
 def review_gameweek(client, game: Game, team_id: int, gw: int, log: list[dict]) -> dict:
-    live = client.live(gw, finished=True)
+    ev = next((e for e in game.events if e["id"] == gw), {})
+    # Until FPL marks the gameweek finished and checked, bonus points and auto-subs can still
+    # change, so provisional scores mustn't be cached as the final ones.
+    final = bool(ev.get("finished") and ev.get("data_checked", True))
+    live = client.live(gw, finished=final)
     pts = _Points(game, live)
-    picks = client.picks(team_id, gw, finished=True)
+    picks = client.picks(team_id, gw, finished=final)
     try:
         made = [(t["element_out"], t["element_in"]) for t in client.transfers(team_id) if t.get("event") == gw]
     except Exception:  # noqa: BLE001 - the review is a bonus: never fail a run because of it
         made = []
     made = [(o, i) for o, i in made if o in game.players and i in game.players]
 
-    deadline = _when(next((e.get("deadline_time") for e in game.events if e["id"] == gw), None))
+    deadline = _when(ev.get("deadline_time"))
     advice = None
     for entry in log:
         if entry.get("gw") != gw:
@@ -152,7 +156,6 @@ def review_gameweek(client, game: Game, team_id: int, gw: int, log: list[dict]) 
         "best_points": pts.actual(best_id) if best_id else None,
     }
     eh = picks.get("entry_history") or {}
-    ev = next((e for e in game.events if e["id"] == gw), {})
     return {
         "gw": gw,
         "your_points": eh.get("points"),
