@@ -52,9 +52,13 @@ class FPLClient:
         key = hashlib.sha1(path.encode()).hexdigest()[:16]
         return self.cache_dir / f"{key}.json"
 
-    def get(self, path: str, ttl: int | None = None) -> Any:
-        ttl = self.ttl if ttl is None else ttl
-        cache_file = self._cache_path(path)
+    def get(self, path: str, final: bool = False) -> Any:
+        """final: the gameweek is over, so the data won't change and is cached for LONG_TTL.
+
+        Final data has its own cache file. Otherwise a copy downloaded while the gameweek was
+        still being played would be reused as the final result for a week."""
+        ttl = LONG_TTL if final else self.ttl
+        cache_file = self._cache_path(f"{path}#final" if final else path)
         if self.use_cache and cache_file.exists():
             if time.time() - cache_file.stat().st_mtime < ttl:
                 try:
@@ -110,7 +114,7 @@ class FPLClient:
         return self.get(f"entry/{team_id}/transfers/")
 
     def picks(self, team_id: int, gw: int, finished: bool = False) -> dict:
-        return self.get(f"entry/{team_id}/event/{gw}/picks/", ttl=LONG_TTL if finished else None)
+        return self.get(f"entry/{team_id}/event/{gw}/picks/", final=finished)
 
     def live(self, gw: int, finished: bool = False) -> dict:
-        return self.get(f"event/{gw}/live/", ttl=LONG_TTL if finished else None)
+        return self.get(f"event/{gw}/live/", final=finished)
