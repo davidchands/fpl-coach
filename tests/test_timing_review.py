@@ -214,3 +214,13 @@ def test_review_command(tmp_path, capsys):
     assert main(["review", "123", "--gw", str(gw), "--no-color"], client=client) == 0
     out = capsys.readouterr().out
     assert f"How GW{gw} went" in out and "No transfers that week" in out
+
+
+@pytest.mark.parametrize("gw, message", [("later", "hasn't started yet"), ("99", "There is no GW99")])
+def test_review_command_rejects_gameweeks_that_were_not_played(tmp_path, capsys, gw, message):
+    client = FakeClient()
+    client.cache_dir = tmp_path
+    if gw == "later":
+        gw = str(A.Game(client.bootstrap(), client.fixtures()).current_gw + 1)
+    assert main(["review", "123", "--gw", gw, "--no-color"], client=client) == 1
+    assert message in capsys.readouterr().err

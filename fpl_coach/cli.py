@@ -131,6 +131,10 @@ def _review(client, args) -> int:
     if not gw:
         print("No finished gameweek yet.")
         return 0
+    if gw not in {e["id"] for e in game.events}:
+        raise FPLError(f"There is no GW{gw}.")
+    if gw > game.current_gw:
+        raise FPLError(f"GW{gw} hasn't started yet, so there is nothing to review.")
     rv = review_gameweek(client, game, args.team_id, gw, memory.read_log(getattr(client, "cache_dir", None),
                                                                          args.team_id))
     print(s(f"How GW{gw} went", "bold", "bcyan"))
