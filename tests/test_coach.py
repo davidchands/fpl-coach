@@ -672,3 +672,19 @@ def test_tilt_rewards_what_stats_miss(client):
     home = pats.multiplier(p, {"opp": 3 if p["team"] != 3 else 4, "home": True, "fdr": 3})
     away = pats.multiplier(p, {"opp": 3 if p["team"] != 3 else 4, "home": False, "fdr": 3})
     assert home > away
+
+
+def test_an_empty_bank_before_a_free_hit_is_not_replaced_by_the_free_hit_bank(client):
+    normal_picks = client.picks
+
+    def picks(team_id, gw, finished=False):
+        data = normal_picks(team_id, gw, finished)
+        if gw == CURRENT_GW:
+            data["active_chip"] = "freehit"
+        else:
+            data["entry_history"]["bank"] = 0
+        return data
+
+    client.picks = picks
+    assert client.entry(123)["last_deadline_bank"] == 15  # left over from the Free Hit squad
+    assert analyze_team(client, 123, review=False)["team"]["bank"] == 0

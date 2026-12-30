@@ -238,7 +238,10 @@ def load_team(client: FPLClient, team_id: int, model: str = "blend", bank: float
         notes.append(f"You played Free Hit in GW{gw}, so your squad from GW{gw - 1} is used.")
 
     if bank is None:
-        bank = (picks.get("entry_history", {}).get("bank") or entry.get("last_deadline_bank") or 0) / 10
+        bank = (picks.get("entry_history") or {}).get("bank")
+        if bank is None:  # £0.0m is a real answer: after a Free Hit, last_deadline_bank is that week's bank
+            bank = entry.get("last_deadline_bank") or 0
+        bank /= 10
     if free_transfers is None:
         free_transfers = estimate_free_transfers(history, gw)
         notes.append("Free transfers are estimated from your history; pass --free-transfers to set them.")
