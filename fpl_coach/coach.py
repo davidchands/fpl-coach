@@ -138,8 +138,13 @@ def analyze_team(
 DOUBT_CHANCE = 0.5
 
 
+# Letters that aren't a plain letter plus an accent, so Unicode can't take them apart ("Ødegaard").
+PLAIN_LETTERS = str.maketrans({"ø": "o", "Ø": "O", "ł": "l", "Ł": "L", "đ": "d", "Đ": "D", "ð": "d", "Ð": "D",
+                               "ı": "i", "ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "þ": "th", "Þ": "Th"})
+
+
 def _norm(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text)
+    text = unicodedata.normalize("NFKD", text.translate(PLAIN_LETTERS))
     return "".join(c for c in text if not unicodedata.combining(c)).lower().replace(" ", "").replace(".", "")
 
 

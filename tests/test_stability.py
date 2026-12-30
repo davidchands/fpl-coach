@@ -133,6 +133,18 @@ def test_ambiguous_name_asks_for_the_club():
     assert resolve_players(game, ["Twin"], squad) == [squad[0]]
 
 
+@pytest.mark.parametrize("shown, typed", [
+    ("Ødegaard", "odegaard"), ("Ødegaard", "ødegaard"), ("Šeško", "sesko"), ("Fabiański", "fabianski"),
+    ("Łukasz", "lukasz"), ("Groß", "gross"),
+])
+def test_player_names_match_without_special_letters(shown, typed):
+    client = FakeClient()
+    game = A.Game(client.bootstrap(), client.fixtures())
+    p = game.players[client.squad[2]]
+    p["web_name"] = shown
+    assert resolve_players(game, [typed], client.squad) == [p["id"]]
+
+
 def test_doubt_halves_and_out_zeroes_next_gameweek_only():
     game, squad, gws = _setup(FakeClient())
     p = game.players[squad[6]]
