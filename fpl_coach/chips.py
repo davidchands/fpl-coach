@@ -162,6 +162,7 @@ def plan_chips(game: Game, history: dict, squad_ids: list[int], bank: float,
         row = {"gw": g, "your_xi": round(xi, 1), "bboost": round(bench, 1)}
         if caps:
             row["3xc"] = round(tc_proj[caps[0]][idx[g]], 1)
+            row["3xc_id"] = caps[0]
             row["3xc_player"] = game.players[caps[0]]["web_name"]
         if "freehit" in names:
             fh_pool = {et: sorted(ids, key=lambda pid: proj[pid][idx[g]], reverse=True)[:POOL_PER_POS]
@@ -280,7 +281,7 @@ def _explain(chip: str, g: int | None, row: dict, game: Game, weekly: list[dict]
     parts = []
     if chip == "3xc":
         player = row.get("3xc_player", "your captain")
-        p = next((x for x in game.players.values() if x["web_name"] == player), None)
+        p = game.players.get(row.get("3xc_id"))  # by id: several players can share a name
         fx = game.fixtures_for(p["team"], g) if p else []
         if len(fx) >= 2:
             parts.append(f"{player} plays twice")

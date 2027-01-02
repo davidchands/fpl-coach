@@ -7,7 +7,7 @@ from fpl_coach import analysis as A
 from fpl_coach.cli import main
 from fpl_coach.coach import analyze_team
 
-from .fake_data import BLANK_GW, CURRENT_GW, DOUBLE_GW, FakeClient
+from .fake_data import BLANK_GW, BLANK_TEAMS, CURRENT_GW, DOUBLE_GW, FakeClient
 
 
 @pytest.fixture
@@ -321,6 +321,20 @@ def test_chip_values_follow_doubles_and_blanks(chip_plan):
     assert fh.gw in (DOUBLE_GW, BLANK_GW)
     assert DOUBLE_GW in {a.gw for a in chip_plan.advice}
     assert DOUBLE_GW in chip_plan.doubles and BLANK_GW in chip_plan.blanks
+
+
+def test_triple_captain_reason_uses_the_right_player_when_names_match():
+    client = FakeClient()
+    game = A.Game(client.bootstrap(), client.fixtures())
+    before = C.plan_chips(game, client.history(123), client.squad, 1.5)
+    tc = next(a for a in before.advice if a.chip == "3xc")
+    row = next(r for r in before.weekly if r["gw"] == tc.gw)
+    owned = game.players[row["3xc_id"]]
+    # A namesake who comes first in FPL's list, at a club that isn't in the double gameweek.
+    namesake = {**owned, "id": 9999, "team": BLANK_TEAMS[0], "removed": True}
+    game.players = {9999: namesake, **game.players}
+    after = C.plan_chips(game, client.history(123), client.squad, 1.5)
+    assert next(a for a in after.advice if a.chip == "3xc").why == tc.why
 
 
 def test_chip_plan_this_week_message(chip_plan):
