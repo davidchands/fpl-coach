@@ -24,7 +24,7 @@ from .api import FPLClient, FPLError
 from .chips import plan_chips
 from .patterns import Patterns, team_styles
 from .planner import plan_gameweek
-from .review import last_finished_gw, review_gameweek
+from .review import is_final, last_finished_gw, review_gameweek
 from .tactics import Tactics
 from .target import ceiling
 
@@ -123,11 +123,12 @@ def analyze_team(
 
     if review:
         finished = [g["event"] for g in history.get("current", []) if g["event"] <= game.finished_gws]
+        final = {e["id"]: is_final(e) for e in game.events}
         picks_by_gw, live_by_gw = {}, {}
         for g in finished:
             try:
-                picks_by_gw[g] = client.picks(team_id, g, finished=True)
-                live_by_gw[g] = client.live(g, finished=True)
+                picks_by_gw[g] = client.picks(team_id, g, finished=final.get(g, False))
+                live_by_gw[g] = client.live(g, finished=final.get(g, False))
             except FPLError:
                 continue
         report["review"] = season_review(game, history, picks_by_gw, live_by_gw)
@@ -211,11 +212,12 @@ def load_team(client: FPLClient, team_id: int, model: str = "blend", bank: float
               out: list[str] | None = None) -> TeamContext:
     bootstrap = client.bootstrap()
     fixtures = client.fixtures()
-    finished = [e["id"] for e in bootstrap["events"] if e.get("finished")]
+    final = {e["id"]: is_final(e) for e in bootstrap["events"] if e.get("finished")}
+    finished = list(final)
     live_all = {}
-    for g in finished:  # finished gameweeks are cached for a week, so this is cheap after the first run
+    for g in finished:  # confirmed gameweeks are cached for a week, so this is cheap after the first run
         try:
-            live_all[g] = client.live(g, finished=True)
+            live_all[g] = client.live(g, finished=final[g])
         except FPLError:
             pass
     recent_live = {g: live_all[g] for g in finished[-R.RECENT_GWS:] if g in live_all}

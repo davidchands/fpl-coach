@@ -199,6 +199,21 @@ def test_review_only_treats_confirmed_gameweeks_as_final(event, final):
     assert asked == [final, final]
 
 
+def test_report_does_not_save_unconfirmed_points_as_final():
+    client = FakeClient()
+    game = A.Game(client.bootstrap(), client.fixtures())
+    gw = game.current_gw
+    next(e for e in client.b["events"] if e["id"] == gw).update(finished=True, data_checked=False)
+    asked = set()
+    live, picks = client.live, client.picks
+    client.live = lambda g, finished=False: asked.add(("live", g, finished)) or live(g)
+    client.picks = lambda t, g, finished=False: asked.add(("picks", g, finished)) or picks(t, g)
+    analyze_team(client, 123)
+    for kind in ("live", "picks"):
+        assert (kind, gw, True) not in asked        # bonus points not confirmed yet
+        assert (kind, gw - 1, True) in asked
+
+
 def test_review_appears_in_the_report_and_never_breaks_it():
     client = FakeClient()   # FakeClient has no transfers(): the review must cope
     report = analyze_team(client, 123, review=False)

@@ -39,6 +39,12 @@ def _when(text: str | None) -> datetime | None:
         return None
 
 
+def is_final(event: dict) -> bool:
+    """Whether a gameweek's points are settled. Until FPL marks it finished and checked, bonus
+    points and auto-subs can change, so provisional scores mustn't be cached as the final ones."""
+    return bool(event.get("finished") and event.get("data_checked", True))
+
+
 def last_finished_gw(game: Game, fixtures: list) -> int | None:
     """Latest gameweek whose matches have all been played."""
     done = None
@@ -107,9 +113,7 @@ def _judge(pts: _Points, game: Game, o: int, i: int, who: str, expected: float |
 
 def review_gameweek(client, game: Game, team_id: int, gw: int, log: list[dict]) -> dict:
     ev = next((e for e in game.events if e["id"] == gw), {})
-    # Until FPL marks the gameweek finished and checked, bonus points and auto-subs can still
-    # change, so provisional scores mustn't be cached as the final ones.
-    final = bool(ev.get("finished") and ev.get("data_checked", True))
+    final = is_final(ev)
     live = client.live(gw, finished=final)
     pts = _Points(game, live)
     picks = client.picks(team_id, gw, finished=final)
